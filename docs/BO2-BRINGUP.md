@@ -4,13 +4,15 @@ Treyarch's game of 2012 on the T6 engine, its Xbox 360 build (title `415608C3`),
 `default.xex` (the campaign) and `default_mp.xex` (the multiplayer **and** Zombies: one program for both; there is
 no third executable). This is the log of what was found, what was done and what has been seen. A statement is
 **verified** (run, with what was seen), **derived** (read out of the disc or the executables, not run) or **open**.
-The census, the comparison with the shipped titles, the DLC and the plan with days are in
-[BO2-SCOPE.md](BO2-SCOPE.md).
 
-Private: branch `bo2` (base `origin/new-title-common`), never published (`tools/release/unreleased.json`). Nothing
-from the disc or the DLC is in the repository: `bo2/`, `ppc_bo2/`, `ppc_bo2_mp/` and the switch tables are
-git-ignored (`tools/check_no_game_files.py`). The recompiler's and the build's logs, the runs' logs and dumped frames and
-the pictures named below stay in the bring-up's work folder on the PC, outside the repository. Built the way Ghosts is
+Released in v0.1.0: `tools/release/release.py` names it in `GAMES`, and its
+mirror is [yassinsolim/bo2-recomp](https://github.com/yassinsolim/bo2-recomp)
+(from `README-BO2.md`). The mirror is squashed (one commit for each sync:
+this game's bring-up history is not public). Nothing from the disc or the
+DLC is in the repository: `bo2/`, `ppc_bo2/`, `ppc_bo2_mp/` and the switch
+tables are git-ignored (`tools/check_no_game_files.py`). The recompiler's
+logs, run logs, dumped frames and pictures named below are kept by the
+project outside the repository. Built the way Ghosts is
 beside Advanced Warfare: `BO1_TITLE` (the Treyarch platform rules: kernel variables, heap layout, virtual base,
 audio callback) with `BO2_TITLE` (and `_MP`) for what is its own.
 
@@ -26,10 +28,13 @@ audio callback) with `BO2_TITLE` (and `_MP`) for what is its own.
 | A level in play: `devmap angola` from the console | **verified**: the level loads, its opening scene plays in the engine, textured, and after the scene (`start` skips it) the player has the weapon and the HUD (ammunition, compass), with enemies on the field, at 55 to 60 presents a second | `shots\boot5_011400.png` (before stop 5), `boot6_009900.png`, `boot6_011700.png`, `boot7_014100.png`, `boot7_017400.png` (after) |
 | Multiplayer and Zombies executable (`bo2mp.exe`): boots, front end, a local match with bots on a disc map | **verified** (below) | `shots\mp1_menu.png`, `shots\mp4_sheet.png` |
 | Zombies mode and the start of TranZit (`zm_transit`) | **verified** (below): one launch-data byte picks the mode | `shots\zm4_sheet.png`, `shots\zm4_c.png` |
-| The Android flavour (`bo2`): the app and the game package build and **run on the AYN Thor** | **verified** (5 Dec 2026): the launcher's three entries, the campaign's `angola`, `mp_raid` with bots and TranZit play at about 100 frames a second, no `[e]` line; the touch look is **not** wired (no look entries in the BO2 blocks) | "The Android flavour" below |
+| The first Android build (`bo2`) on the AYN Thor | **verified** (5 Dec 2026): the launcher's three entries, the campaign's `angola`, `mp_raid` with bots and TranZit play at about 100 frames a second, no `[e]` line; touch look was not yet wired in this build | "The Android flavour" below |
 | The DLC packs without the title update | **verified: they do not play** (the disc executable closes both packs tried: `823A3FD8`) | "The DLC packs without the title update" below |
 | Title update 18's executables (the update's patches applied to the disc's) | **verified on Windows** (5 Dec 2026): both recompile and run from the disc executable plus the owner's update package in the dlc folder: the multiplayer's menu, a bots match on `mp_raid`, TranZit to its game over, the campaign's first mission; **Revolution's `mp_hydro` and Nuketown 2025's `mp_nuketown_2020` play**; **the touch look (13 of 13 turns within 0.1 degree in the campaign, a match and Zombies), the field of view at 65 and 90 and the sights' zoom scale are the disc's, measured**; the frame limit holds 45, 60 and 90 and gives 60 for 30 (as the disc's); the app flow's declarations (kit, update need, ABI records) are on the branch and tested on the PC, and **run on the AYN Thor** (next row) | "Title update 18" below |
 | Title update 18 in the app, on the AYN Thor. **The owner's decision: the disc's version is the default; title update 18 is an optional step for the map packs, never required** | **verified** (5 Dec 2026): the app built the disc's two libraries (336.6 s) and, once the package was added in Add DLC, the update's two (360.7 s) by itself on the phone; the update's multiplayer, Zombies and campaign play at 108 to 112 frames a second with no `[e]` line, six touch drags land within 0.0002 degree, **Revolution's `mp_hydro` and Nuketown 2025's `mp_nuketown_2020` load and play with bots at about 100 frames a second**. **Not shown**: the packs' maps in the in-game list, the other packs, other phones, a damaged or wrong-game package | "Title update 18, run on the AYN Thor" below |
+| First-release Android suite on the AYN Thor | **verified** (8–9 Dec 2026, candidate `5ea60979`): Pyrrhic Victory, Raid with six bots and TranZit pass at 114.4, 110.7 and 107.8 FPS | Thor first-release suite |
+| Campaign on the Retroid Pocket Flip 2 | **verified** (`4a040b7c20`): 8,560 s of world frames with no GPU faults logged | Release-candidate logs; gameplay confirmed by logs, not by visual review |
+| Playability on Skyth K56 | **verified**: 8 to 10 FPS with the default preset, too slow to play | [Supported devices and what to expect](https://github.com/yassinsolim/bo2-recomp#supported-devices-and-what-to-expect) |
 
 ## The recompile
 
@@ -305,11 +310,11 @@ which are one executable), the second built beside the first by `MW2_BOTH_TITLES
   rest of the look set; (f) the 60 Hz cap (`MW2_FPS_LIMIT=60`, `MW2_FPS_AUTO=0`, `MW2_ADAPTIVE=0`, as the 120 Hz governor's own rule shrank
   the scene to 58% for 80% of the campaign's frames): 59.9 frames a second over 54 s of play, chip 8.6 ms at the full scene. The launcher
   said MODERN WARFARE 2 until the flavour had English strings of its own (232aa5ad).
-- **Not done**: `setup/setup.ps1 -Game bo2` (about thirteen edits, each in an unnamed private region with `@public ghosts:` / `@public:` stand-ins; installed by
+- **Not done in the first Android build**: `setup/setup.ps1 -Game bo2` (about thirteen edits, each in an unnamed private region with `@public ghosts:` / `@public:` stand-ins; installed by
   hand), a branch for `launcher/report.cpp` (reports would go to the default repository), the issue form's game option and the flavour's 13 translations.
   (The note that stood here, that the on-device kit lacks `tools/ctr_branch_extents.py` so that the game package has to be built on the PC, is out of date: the
   kit's statement check passed for the disc's two titles and the update's two on the Thor, which built all four libraries itself: "Title update 18, run on the AYN Thor" below.)
-- **The touch hooks (Windows, no window; not yet on a phone)**: the look as an angle and the field of view are in both title blocks (the
+- **The first touch-hook runs (Windows, no window)**: the look as an angle and the field of view are in both title blocks (the
   table above). Scripted turns through the phones' look path (`MW2_TOUCH_LOOK=1`, counts times 0.11 degrees times the sight's scale), the
   client's angles read back before and after: the campaign's first level 13 of 13 within 0.1 degree (400 counts from the hip 44.0139 of
   44.0000 at worst, 28.6081 of 28.6081 down a sight of 0.6502); a match with bots 12 of 13 (32.2061 of 32.2061 down a sight of 0.7320;
@@ -318,7 +323,7 @@ which are one executable), the second built beside the first by `MW2_BOTH_TITLES
   turns gave nothing or a stick's deflection (Zombies: 30.4 degrees for 110 asked, 35.5 for 9.9). `MW2_FOV=90` gives 106.26 degrees
   across for 80.69 and leaves the hip's turn as it was; a sight's turn follows its own angle (0.6045 and 0.6902 at 90). The title's
   frame-rate limiter holds nothing (a limit of 45 or 90 let 400 to 600 frames a second through), so the runtime holds the presents
-  (`kTitleLimits` in `runtime/gpu/d3d_hooks.cpp`): 45 and 90 a second; **a limit of 30 gives 60** (open). The scene is 880x720 in a
+  (`kTitleLimits` in `runtime/gpu/d3d_hooks.cpp`): 45 and 90 a second; a limit of 30 gave 60 in this run. The scene is 880x720 in a
   1280x720 frame (the video configuration at `82AC3BF8` in the multiplayer), which `runtime/render_size.h` now says, so the scene that
   follows the load finds the title's own surfaces: in Zombies the same view at 58% of the width and whole in turn has an edge measure of
   2.9 to 3.3 against 8.4 to 8.8 and the HUD as it was. Before, it looked for surfaces 1040 wide, which only a 1040x1024 depth target is.
@@ -532,18 +537,17 @@ from the console on the update's multiplayer, a bots match as `mp_hydro` was):
 ## Open, in order
 
 1. **More campaign**: the other levels (`afghanistan`, `pakistan`, `karma`, `la_1` and the rest) by the same console
-   command, the end of a level and the next one, the save device from the menu, a frame of an enemy falling, and the
-   weapon finder's surround and markers (unjudged, above).
+   command, the end of a level and the next one's start, the menu's choice of save device (Resume Story does load
+   checkpoints on the Thor), a frame of an enemy falling, and the weapon finder's surround and markers (unjudged, above).
 2. The colour of the levels and the front end against the console's (the title's colour table is applied to every
    presented frame), and TranZit's first frames, which are very dark.
-3. **The multiplayer and Zombies executable beyond a start**: a second player or a lobby of the system link, Zombies'
-   rounds and the bus run, the other Zombies maps of the disc, and the relaunch itself: the campaign's
-   `XamLoaderLaunchTitle("default_mp.xex")` ends a development run (the runtime logs "start that build yourself" and
-   leaves), so the launcher has to start the other executable with the launch data, as the earlier titles' apps do.
+3. **More multiplayer and Zombies**: System Link with a second player, longer Zombies rounds and the bus run,
+   and the other Zombies maps of the disc. The Android launcher starts all three modes; a title-requested relaunch
+   on Android has not been verified. In the Windows bring-up, the campaign's `XamLoaderLaunchTitle("default_mp.xex")`
+   ended the development run with "start that build yourself".
 4. **The other DLC packs with the update's executables** (Uprising, Vengeance, Apocalypse, Nuketown Zombies, the licence packs: what each holds and
    needs is listed above) and the packs' maps in the in-game list; the update's app flow ran on the Thor (above). Without the update the packs do not play (`823A3FD8`, above).
-5. The other title entries, once play shows what they need: the unlock-all, the first-run screens, the profile's and the settings' by
-   pointer; a frame-rate limit of 30, which gives 60; the function that makes the video sizes (880, 720 and 1280 are loaded together at
+5. The profile and settings pointers, and the function that makes the video sizes (880, 720 and 1280 are loaded together at
    `826CAAF0` in the campaign and `827D9790` in the multiplayer), so that the title itself can be given a smaller scene.
-6. The touch hooks on a phone for the update's campaign and Zombies (the update's multiplayer and the disc's three are proven on the Thor), the relaunch the title
-   itself asks for on a device, and save and resume from the campaign menu.
+6. For title update 18, the touch hooks on a phone in the campaign and Zombies, and the 30 FPS limit on Android
+   (it gave 60 in the Windows run above). The touch hooks are verified in the update's multiplayer and the disc's three modes on the Thor.

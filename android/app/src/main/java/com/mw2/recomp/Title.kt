@@ -205,7 +205,7 @@ enum class Title(val library: String, val executable: String) {
          * near the player when a sight is aimed through (its hybrid sight in
          * a bots match on Windows, docs/AW-BRINGUP.md).
          */
-        val hasDepthOfFieldSwitch: Boolean = isAw
+        val hasDepthOfFieldSwitch: Boolean = isAw || isBo1
 
         /**
          * The Lowest graphics preset (GraphicsPresets.LOWEST), which turns
@@ -213,7 +213,7 @@ enum class Title(val library: String, val executable: String) {
          * is offered in. Not every title with the depth of field's switch
          * has it.
          */
-        val hasLowestPreset: Boolean = false
+        val hasLowestPreset: Boolean = isBo1
 
         /**
          * Picture shape, 4:3 (PictureShape, MW2_PICTURE_43): the titles whose

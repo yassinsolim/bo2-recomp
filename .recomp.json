@@ -1,0 +1,40 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Call of Duty: Black Ops II",
+  "system": "Xbox 360",
+  "type": "recomp",
+  "original": {
+    "region": "Region-free",
+    "revision": "the 2012 game disc, no title update required",
+    "serial": "415608C3"
+  },
+  "project": "Black Ops II Recompiled",
+  "status": "in-progress",
+  "targets": [
+    "Android"
+  ],
+  "toolchain": "XenonRecomp",
+  "approach": "Static recompilation of the Xbox 360 executables with XenonRecomp, built on the player's own device from their own disc, with a small runtime standing in for the console (Vulkan graphics, audio, controllers)",
+  "maintainers": [
+    {
+      "name": "yassinsolim",
+      "link": "https://github.com/yassinsolim"
+    }
+  ],
+  "links": [
+    {
+      "label": "Discord",
+      "url": "https://yassin.app/discord"
+    },
+    {
+      "label": "Releases",
+      "url": "https://github.com/yassinsolim/bo2-recomp/releases"
+    }
+  ],
+  "help": [
+    "Playing campaign missions through to completion",
+    "Testing System Link with a second player and trying other DLC packs",
+    "Testing on more Android devices"
+  ],
+  "notes": "First release: the campaign, multiplayer with bots and Zombies start and play on the AYN Thor and Retroid Pocket Flip 2. The Skyth K56 runs at 8 to 10 FPS with the default preset, too slow to play. Android 10 or newer; no online services or relay. Read the README's Known limits for the campaign, System Link and optional DLC. Uses your own disc; 415608C3 is the Xbox 360 title ID, and no separate printed disc serial is documented. Unofficial fan project, no game data in the repository."
+}

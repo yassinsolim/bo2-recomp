@@ -66,9 +66,9 @@ function(same what a b)
     endif()
 endfunction()
 
-# Black Ops II is not released, and its branch of CMakeLists.txt stands between World at War's and Black Ops':
-# its two hashes are held against the kit's here and its branch is taken out of the text the list below is
-# read from, so the released games keep their places in that list.
+# Black Ops II's branch of CMakeLists.txt stands between World at War's and Black Ops'. Its two hashes are
+# checked against the kit's here, then its branch is taken out of the text the list below is read from, so
+# the other games keep their places in that list.
 string(REGEX MATCH "elseif\\(MW2_IS_BO2\\)[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*set\\(mw3_xex_hash_SP \"([0-9a-f]+)\"\\)[^\n]*\n[^\n]*set\\(mw3_xex_hash_MP \"([0-9a-f]+)\"\\)[^\n]*\n" bo2_branch "${cmake}")
 set(bo2_sp "${CMAKE_MATCH_1}")
 set(bo2_mp "${CMAKE_MATCH_2}")

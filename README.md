@@ -4,6 +4,10 @@
 
 # BO2 Recompiled: Call of Duty: Black Ops II on Android
 
+[![BO2 running natively on an AYN Thor: the convoy](docs/media/bo2-cutscene.avif)](https://github.com/yassinsolim/bo2-recomp/releases/latest)
+
+*Recorded on an AYN Thor, played from the author's own disc: the convoy after the opening scene of Pyrrhic Victory, 89 FPS on average (the app's own counter, top left).*
+
 A native Android port of *Call of Duty: Black Ops II* (2012), recompiled from
 **your own Xbox 360 disc**: the campaign, the multiplayer with bots and
 Zombies in one app. It is not an emulator and nothing is streamed: the
@@ -151,8 +155,8 @@ playable, and a level's first visit waits up to 20 s while its graphics are
 prepared. The Thor the same day: Raid with six bots at 108.8 over 126 s
 (57.0), TranZit at 111.2 over 60 s (58.7).
 
-The K56 again on 9 December, with the release-signed app of the next update
-(built on the phone in 27 min 53 s): Pyrrhic Victory 7.7 over 183 s, Raid
+The K56 again on 9 December, with a release-signed build for the first
+release (the game built on the phone in 27 min 53 s): Pyrrhic Victory 7.7 over 183 s, Raid
 with six bots 9.1 over 183 s, TranZit 7.6 over 61 s, the menus 7.1 to 7.5;
 with Best looking 3.6, 6.2, 5.2 and 4.3 to 4.4. These figures include the
 first visits' waits for graphics.
