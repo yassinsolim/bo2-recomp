@@ -18,6 +18,7 @@
 #include "../env.h"
 #include "../settings.h"
 #include "../crash.h"
+#include "../exit_fault.h"
 #include "../install/install.h"
 #include "../gpu/vulkan/presenter.h"
 #include "../gpu/vulkan/picture_probe.h"
@@ -34,6 +35,7 @@
 #include "../frame_rate.h"
 #include "../live_options.h"
 #include "../online/service.h"
+#include "../online/social_client.h"
 #include "../kernel/kernel.h"
 #include "../title.h"
 #include "../title_pulse.h"
@@ -384,6 +386,7 @@ MW2_NATIVE(jboolean, nativeApplyOption)(JNIEnv* env, jobject, jstring key, jstri
         android::perf::SetTextureBudgetMB(uint32_t(std::strtoul(text.c_str(), nullptr, 10)));
     else if (name == "MW2_SHARPEN")
         vk::sharpen::Set(uint32_t(std::strtoul(text.c_str(), nullptr, 10)));
+    else if (name == "MW2_FXAA") vk::sharpen::SetSmoothing(!text.empty() && text != "0");
     else applied = false;
     LOGI("android: %s=%s %s", name.c_str(), text.c_str(),
          applied ? "from now on" : "is read at the start of a run");
@@ -507,6 +510,13 @@ MW2_NATIVE(jboolean, nativeStart)(JNIEnv* env, jobject, jstring gameDirectory, j
 // happy with, and which cannot crash.
 MW2_NATIVE(void, nativeRequestStop)(JNIEnv*, jobject)
 {
+    // The app kills the process a moment after this returns (GameActivity,
+    // SelfEnds): a guest thread that faults in between, with the audio
+    // closing under it, is not a crash in play (exit_fault.h). This thread
+    // is the one that then ends the process, so a fault on it, here or
+    // after, is still reported in full at once.
+    exit_fault::Chosen("the app asked the run to end");
+    exit_fault::ThisThreadRunsShutdown();
     LOGI("android: the app asked the run to end");
     adaptive::Write();
     android::audio::SetMuted(true);
@@ -787,6 +797,97 @@ MW2_NATIVE(jboolean, nativeLanJoinPeer)(JNIEnv*, jobject, jlong id)
     return JNI_FALSE;
 }
 
+// ---- friends and parties ---------------------------------------------------
+//
+// SocialClient.kt's side of online/social_client.h. Text goes across as
+// UTF-8 bytes and not as Java strings: names and what a friend is playing
+// come from other players, and NewStringUTF ends the process over characters
+// that its own form of UTF-8 has not.
+
+static jbyteArray ToBytes(JNIEnv* env, const std::string& text)
+{
+    jbyteArray bytes = env->NewByteArray(jsize(text.size()));
+    if (bytes) env->SetByteArrayRegion(bytes, 0, jsize(text.size()), reinterpret_cast<const jbyte*>(text.data()));
+    return bytes;
+}
+
+static std::string FromBytes(JNIEnv* env, jbyteArray bytes)
+{
+    if (!bytes) return {};
+    std::string text(size_t(env->GetArrayLength(bytes)), '\0');
+    env->GetByteArrayRegion(bytes, 0, jsize(text.size()), reinterpret_cast<jbyte*>(text.data()));
+    return text;
+}
+
+MW2_NATIVE(void, nativeSocialConnecting)(JNIEnv* env, jobject, jbyteArray why)
+{
+    online::social::Get().Connecting(FromBytes(env, why));
+}
+
+MW2_NATIVE(void, nativeSocialOff)(JNIEnv*, jobject) { online::social::Get().Off(); }
+
+MW2_NATIVE(jboolean, nativeSocialHeard)(JNIEnv* env, jobject, jbyteArray message)
+{
+    return online::social::Get().Heard(FromBytes(env, message)) ? JNI_TRUE : JNI_FALSE;
+}
+
+MW2_NATIVE(void, nativeSocialAnswered)(JNIEnv* env, jobject, jint id, jint status, jbyteArray body)
+{
+    online::social::Get().Answered(uint32_t(id), int(status), FromBytes(env, body));
+}
+
+// What is to be sent: its number, method, path and body with a tab between,
+// or null when the wait ends with nothing.
+MW2_NATIVE(jbyteArray, nativeSocialTake)(JNIEnv* env, jobject, jint waitMs)
+{
+    const auto request = online::social::Get().Take(std::chrono::milliseconds(std::max(int(waitMs), 0)));
+    if (!request) return nullptr;
+    return ToBytes(env, std::to_string(request->id) + '\t' + request->method + '\t' + request->path + '\t' + request->body);
+}
+
+MW2_NATIVE(void, nativeSocialWake)(JNIEnv*, jobject) { online::social::Get().Wake(); }
+
+MW2_NATIVE(jboolean, nativeSocialDo)(JNIEnv* env, jobject, jstring verb, jbyteArray argument)
+{
+    return online::social::Get().Do(ToString(env, verb), FromBytes(env, argument)) ? JNI_TRUE : JNI_FALSE;
+}
+
+MW2_NATIVE(jbyteArray, nativeSocialSnapshot)(JNIEnv* env, jobject)
+{
+    return ToBytes(env, online::social::Get().Snapshot());
+}
+
+MW2_NATIVE(jlong, nativeSocialVersion)(JNIEnv*, jobject) { return jlong(online::social::Get().Version()); }
+
+// News for the player, once each: Notice::Kind's place, the invitation's id
+// and who it is about with a tab between, or null.
+MW2_NATIVE(jbyteArray, nativeSocialNotice)(JNIEnv* env, jobject)
+{
+    online::social::Notice notice;
+    if (!online::social::Get().NextNotice(notice)) return nullptr;
+    return ToBytes(env, std::to_string(int(notice.kind)) + '\t' + notice.what + '\t' + notice.who);
+}
+
+// A private lobby's code (online/lobby_code.h): "" from a service that has none.
+MW2_NATIVE(jstring, nativeLobbyCode)(JNIEnv* env, jobject, jboolean renew)
+{
+    auto* service = online::Started();
+    return FromString(env, service ? service->LobbyCode(renew == JNI_TRUE) : std::string());
+}
+
+MW2_NATIVE(jboolean, nativeJoinLobbyCode)(JNIEnv* env, jobject, jstring code)
+{
+    auto* service = online::Started();
+    return service && service->JoinCode(ToString(env, code)) ? JNI_TRUE : JNI_FALSE;
+}
+
+// online::CodeSearch's place.
+MW2_NATIVE(jint, nativeLobbyCodeState)(JNIEnv*, jobject)
+{
+    auto* service = online::Started();
+    return service ? jint(service->CodeState()) : 0;
+}
+
 // ---- installing ------------------------------------------------------------
 
 MW2_NATIVE(jboolean, nativeGameInstalled)(JNIEnv* env, jobject, jstring gameDirectory)
@@ -979,6 +1080,14 @@ MW2_NATIVE(void, nativeStats)(JNIEnv* env, jobject, jfloatArray out)
         }
     }
     env->SetFloatArrayRegion(out, 0, len, values.data());
+}
+
+// The sample counts this process's renderer can draw the title's
+// multisampled surfaces at (vk::renderer::SampleCounts), 0 where it has no
+// renderer: the game's process tells the settings what this phone's chip has.
+MW2_NATIVE(jint, nativeSampleCounts)(JNIEnv*, jobject)
+{
+    return vk::pipeline::Ready() ? jint(vk::renderer::SampleCounts()) : 0;
 }
 
 // "device|backend|texture path" of the renderer this process runs, or "" when

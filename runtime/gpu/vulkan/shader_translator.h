@@ -49,6 +49,11 @@ namespace shader
         // record, one a slot and two for a volume
         // (bindings::kRecordPixelTexels).
         uint32_t textureTexels = 0;
+        // And every texel of its record such a pixel program reads: the
+        // alpha test's (bindings::kRecordPixel), the generated parameter's
+        // and its slots'. What bindings::RecordTexelsDiffer compares two
+        // records by.
+        vk::bindings::RecordTexels recordTexels;
         // The slots of a pixel program whose fetches undo the console's
         // gamma curve where the slot's handle says so
         // (bindings::kHandlePiecewise): `readBack` as asked of Translate, of
@@ -97,6 +102,10 @@ namespace shader
         // A pixel shader with a kill instruction of its own: it decides which
         // pixels there are even where nothing it computes is kept.
         bool kills = false;
+        // A pixel program that looks a value up in a 1D texture (a colour
+        // ramp), which PixelRecord::SubgroupButRamps keeps out of the
+        // waterfall.
+        bool ramp = false;
         // Vector kills and predicate pushes that name no register for their result
         // (xenos::Alu::VectorActs): the title's compiler writes `clip()` and the test of an
         // `if` so. For the renderer's count of the draws they are in.
@@ -119,7 +128,13 @@ namespace shader
     // record one value across it, and needs subgroup ballot in the fragment
     // stage; Pixel reads each pixel's own record and indexes the textures
     // NonUniform, which is slower and runs on any device the renderer takes.
-    enum class PixelRecord { Subgroup, Pixel };
+    // SubgroupButRamps is Subgroup for every program but one that looks a
+    // value up in a 1D texture (Translation::ramp), which is given Pixel's
+    // form: Turnip's code for the waterfall hangs an Adreno 740 on such a
+    // program where what it looks up differs from pixel to pixel as noise
+    // does (Advanced Warfare's colour grade, three fetches of one ramp, over
+    // the x-ray view of its hostage breach: docs/AW-BRINGUP.md).
+    enum class PixelRecord { Subgroup, Pixel, SubgroupButRamps };
 
     // Where a pixel shader finds its float constants. Arena: in the frame
     // arena, where its draw's record says, a fetch from a storage buffer for
@@ -211,6 +226,11 @@ namespace shader
     // on a point, z on a line; z and w nought, where the console has a
     // point sprite's coordinates. kNoParamGen, the module is what it was
     // without the option.
+    // `recordBlock`: a pixel program that reads its own record's texels
+    // (PixelRecord::Pixel, PixelArena::Texels) takes them from a uniform
+    // block at the draw's own offset (bindings::kPixelRecord) instead of
+    // fetching them a pixel. Off, the module is what it was without the
+    // option.
     Translation Translate(Type type, const uint32_t* words, size_t count, bool scaled = false,
                           PixelRecord record = PixelRecord::Subgroup,
                           PixelConstants constants = PixelConstants::Arena,
@@ -219,7 +239,7 @@ namespace shader
                           PixelArena pixels = PixelArena::Storage,
                           uint32_t readBack = 0, bool finitePosition = false, bool untested = false,
                           bool relaxed = false, uint32_t images = vk::bindings::kImageCount,
-                          bool unclipped = false, uint32_t paramGen = kNoParamGen);
+                          bool unclipped = false, uint32_t paramGen = kNoParamGen, bool recordBlock = false);
 
     std::string Describe(const Translation& result);
 }

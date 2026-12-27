@@ -133,13 +133,20 @@ namespace kernel
     // for the level's loading screen by; empty before the first. For a
     // performance report (docs/perf-reports.md), which names the map and no file.
     std::string LevelAsked();
+    // Whether the player is in a game rather than in the menus or a lobby: a
+    // session of the title's has started and not ended. A run that has made
+    // no session (a campaign) plays from the first level it asks for on.
+    bool Playing();
 
     // Content packages -- saved games. The title mounts one as a lettered drive
     // ("save0:") and then opens "save0:\savegame.svg" through the ordinary file
     // API, so XAM and the file layer have to share one table of device roots.
     // A package here is a directory under SaveRoot(); nothing writes the console's
     // STFS container format.
-    void MountDevice(const std::string& name, const std::filesystem::path& root);
+    // `backup` is the package's previous save when the title asked for it
+    // emptied and it was kept (content.cpp, RotatePackage): empty for none.
+    void MountDevice(const std::string& name, const std::filesystem::path& root,
+                     const std::filesystem::path& backup = {});
     // A read-only volume as a drive: a downloadable content package, read
     // where it lies (volume.h).
     // `alsoAtRoot` names a folder of it whose files are found at the drive's

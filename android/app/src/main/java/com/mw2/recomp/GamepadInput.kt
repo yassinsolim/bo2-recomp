@@ -28,9 +28,13 @@ class GamepadInput {
 
     /** Which player each controller is (PadSlots.kt). */
     private val slots = PadSlots()
-    private val buttons = IntArray(4)
-    private val axes = Array(4) { FloatArray(4) }       // lx, ly, rx, ry
-    private val triggers = Array(4) { PadTriggers() }
+    private val held = Array(4) { PadHeld() }
+
+    /** Which axes are the right stick and the triggers of each pad: asked of the device once, then what its reports show (PadAxes); dropped with the pad. */
+    private val padAxes = HashMap<Int, PadAxes>()
+
+    /** The devices whose motion was turned down, and why: logged once each (UntakenMotion.Told). */
+    private val untakenTold = UntakenMotion.Told()
 
     private var inputManager: InputManager? = null
 
@@ -84,13 +88,28 @@ class GamepadInput {
     /**
      * Everything let go, or whatever was held stays held forever: the pads
      * are being ignored from now on, or their events go to the app's menu
-     * and the game does not see the buttons come up.
+     * and the game does not see the buttons come up. A stick held as the
+     * menu opens is let go with the rest and not given back as it closes:
+     * the game goes on under the menu and would walk on, and the menu takes
+     * the pad's motion, so nothing says where the stick is at close, or
+     * that the thumb is still on it; its next report sets it.
      */
     fun release() {
         for (slot in 0 until 4) {
-            buttons[slot] = 0
-            axes[slot].fill(0f)
-            triggers[slot].release()
+            held[slot].releaseAll()
+            push(slot)
+        }
+    }
+
+    /**
+     * The buttons let go, the D-pad, the sticks and the triggers kept: the
+     * swap of A with B and X with Y changed, and a button held under its old
+     * name would stay held; a stick or a hat held through it is where it was,
+     * and Android says nothing more of it until it moves.
+     */
+    fun releaseButtons() {
+        for (slot in 0 until 4) {
+            held[slot].releaseButtons()
             push(slot)
         }
     }
@@ -109,16 +128,17 @@ class GamepadInput {
     fun hasAnyPad(): Boolean = !slots.isEmpty()
 
     private fun drop(deviceId: Int) {
+        padAxes.remove(deviceId)
+        untakenTold.forget(deviceId)
         gone(slots.remove(deviceId) ?: return)
     }
 
     private fun gone(gone: PadSlots.Gone) {
+        padAxes.remove(gone.device.id)
         log("pad: \"${gone.device.name}\" id ${gone.device.id} gone from slot ${gone.slot}")
         if (!gone.slotEmpty) return
         val slot = gone.slot
-        buttons[slot] = 0
-        axes[slot].fill(0f)
-        triggers[slot].release()
+        held[slot].releaseAll()
         push(slot)
         NativeBridge.nativePadConnected(slot, false)
     }
@@ -165,19 +185,19 @@ class GamepadInput {
         PadTriggers.sideOf(event.keyCode)?.let { side ->
             val slot = slotFor(event.deviceId) ?: return false
             when (event.action) {
-                KeyEvent.ACTION_DOWN -> triggers[slot].key(side, true)
-                KeyEvent.ACTION_UP -> triggers[slot].key(side, false)
+                KeyEvent.ACTION_DOWN -> held[slot].triggers.key(side, true)
+                KeyEvent.ACTION_UP -> held[slot].triggers.key(side, false)
                 else -> return false
             }
             push(slot)
             return true
         }
-        val bit = bitFor(event.keyCode)
+        val bit = PadButtons.bitFor(event.keyCode)
         if (bit == 0) return false
         val slot = slotFor(event.deviceId) ?: return false
         when (event.action) {
-            KeyEvent.ACTION_DOWN -> buttons[slot] = buttons[slot] or bit
-            KeyEvent.ACTION_UP -> buttons[slot] = buttons[slot] and bit.inv()
+            KeyEvent.ACTION_DOWN -> held[slot].buttons = held[slot].buttons or bit
+            KeyEvent.ACTION_UP -> held[slot].buttons = held[slot].buttons and bit.inv()
             else -> return false
         }
         push(slot)
@@ -185,61 +205,89 @@ class GamepadInput {
     }
 
     fun onMotion(event: MotionEvent): Boolean {
-        if (!enabled) return false
-        if (event.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK) return false
-        if (event.action != MotionEvent.ACTION_MOVE) return false
+        UntakenMotion.why(enabled, event.source, event.action)?.let { return untaken(event, it) }
         // Android hands over what a pad reported between two frames as one event: the newest report is the
         // event's own values, the older ones are its history. A trigger pulled and let go inside one frame
         // (a tap) is in the history and nowhere else, so every report is read, oldest first, and what is a
         // button (the triggers, the hat) is passed on as it was: the runtime's tap latch can only keep a
         // pull it was told of (PadReplay).
-        val readings = PadReadings.of(event)
+        val layout = axesOf(event)
+        val triggersWere = layout.triggersOn
+        val readings = PadReadings.of(event, layout)
+        val learnt = layout.triggersOn
+        if (learnt != null && learnt != triggersWere) logTriggers(event, learnt)
 
         // A device with no slot gets one for a press, not for a stick at
         // rest: a pad's first report on connecting is its sticks centred.
         if (readings.all { it.atRest } && slots.slotOf(event.deviceId) == null) return true
-        val slot = slotFor(event.deviceId) ?: return false
+        val slot = slotFor(event.deviceId) ?: return untaken(event, UntakenMotion.Why.NO_SLOT)
 
         // The sticks are the newest report's.
         val newest = readings.last()
-        axes[slot][0] = newest.lx
+        val sticks = held[slot].axes
+        sticks[0] = newest.lx
         // The guest's sticks point up; Android's point down.
-        axes[slot][1] = -newest.ly
-        axes[slot][2] = LookInvert.stickX(newest.rx, invertRightX)
-        axes[slot][3] = -newest.ry
+        sticks[1] = -newest.ly
+        sticks[2] = LookInvert.stickX(newest.rx, invertRightX)
+        sticks[3] = -newest.ry
 
-        for (state in PadReplay.pushes(readings, triggers[slot], buttons[slot])) {
-            buttons[slot] = state.buttons
+        for (state in PadReplay.pushes(readings, held[slot].triggers, held[slot].buttons)) {
+            held[slot].buttons = state.buttons
             push(slot, state)
         }
         return true
     }
 
-    private fun push(
-        slot: Int,
-        state: PadPush = PadPush(buttons[slot], triggers[slot].value(PadTriggers.LEFT), triggers[slot].value(PadTriggers.RIGHT)),
-    ) {
-        NativeBridge.nativePadState(
-            slot, state.buttons, state.leftTrigger, state.rightTrigger,
-            axes[slot][0], axes[slot][1], axes[slot][2], axes[slot][3],
+    /**
+     * A motion that is not a controller's for the game: false, as onMotion
+     * says of it, and one line in the log for a pad's (a mouse's motion is
+     * not this class's business), so that a log shows why a stick did
+     * nothing. What becomes of it is the screen's to say (UntakenMotion.dropped).
+     */
+    private fun untaken(event: MotionEvent, why: UntakenMotion.Why): Boolean {
+        if (!UntakenMotion.fromPad(event.source) || !untakenTold.firstTime(event.deviceId, why)) return false
+        val device = event.device
+        // Which kind of device gets no slot: asked once, here, not for every report.
+        val detail = if (why != UntakenMotion.Why.NO_SLOT) null else when {
+            device == null -> "Android names no device for it"
+            else -> PadSlots.whyNotPad(
+                device.isVirtual, device.sources,
+                device.hasKeys(KeyEvent.KEYCODE_BUTTON_A)[0],
+                device.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_JOYSTICK) != null,
+            ) ?: "four other controllers hold the four slots"
+        }
+        log(UntakenMotion.logLine(device?.name, event.deviceId, event.source, why, detail))
+        return false
+    }
+
+    private fun axesOf(event: MotionEvent): PadAxes {
+        padAxes[event.deviceId]?.let { return it }
+        val axes = PadAxes.of(event)
+        // Not kept for an event that names no device: the answer is the usual axes, not what the pad has.
+        if (event.device != null) padAxes[event.deviceId] = axes
+        return axes
+    }
+
+    /** A pad with Z, RZ, RX and RY and no named trigger has shown which pair its triggers are on. */
+    private fun logTriggers(event: MotionEvent, on: AxisPair) {
+        log(
+            "pad: \"${event.device?.name ?: "?"}\" id ${event.deviceId}: " + when (on) {
+                AxisPair.ZRZ -> "its triggers rest on Z and RZ, its right stick is RX and RY"
+                AxisPair.RXRY -> "its triggers rest on RX and RY, its right stick is Z and RZ"
+            },
         )
     }
 
-    private fun bitFor(keyCode: Int): Int = when (keyCode) {
-        KeyEvent.KEYCODE_BUTTON_A -> NativeBridge.A
-        KeyEvent.KEYCODE_BUTTON_B -> NativeBridge.B
-        KeyEvent.KEYCODE_BUTTON_X -> NativeBridge.X
-        KeyEvent.KEYCODE_BUTTON_Y -> NativeBridge.Y
-        KeyEvent.KEYCODE_BUTTON_L1 -> NativeBridge.LB
-        KeyEvent.KEYCODE_BUTTON_R1 -> NativeBridge.RB
-        KeyEvent.KEYCODE_BUTTON_THUMBL -> NativeBridge.L3
-        KeyEvent.KEYCODE_BUTTON_THUMBR -> NativeBridge.R3
-        KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_MENU -> NativeBridge.START
-        KeyEvent.KEYCODE_BUTTON_SELECT -> NativeBridge.BACK
-        KeyEvent.KEYCODE_DPAD_UP -> NativeBridge.UP
-        KeyEvent.KEYCODE_DPAD_DOWN -> NativeBridge.DOWN
-        KeyEvent.KEYCODE_DPAD_LEFT -> NativeBridge.LEFT
-        KeyEvent.KEYCODE_DPAD_RIGHT -> NativeBridge.RIGHT
-        else -> 0
+    private fun push(
+        slot: Int,
+        state: PadPush = PadPush(
+            held[slot].buttons, held[slot].triggers.value(PadTriggers.LEFT), held[slot].triggers.value(PadTriggers.RIGHT),
+        ),
+    ) {
+        val sticks = held[slot].axes
+        NativeBridge.nativePadState(
+            slot, state.buttons, state.leftTrigger, state.rightTrigger,
+            sticks[0], sticks[1], sticks[2], sticks[3],
+        )
     }
 }

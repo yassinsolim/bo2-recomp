@@ -228,6 +228,8 @@ settle it: the surround's draw (its texture and blend) and the markers' draw (th
   (the Android flavour does); why the screen is not shown is not known and was not chased.
 - Without a network the multiplayer's front end shows a notice that the server is not available (the Xbox LIVE entry and
   the title's own check at start); Local and System Link are the offline entries.
+  Through a relay both modes play online since 26 December 2026
+  ([multiplayer.md](multiplayer.md#black-ops-ii-online-26-december-2026)).
 
 ## The DLC packs without the title update (item 4)
 
@@ -286,7 +288,8 @@ which are one executable), the second built beside the first by `MW2_BOTH_TITLES
   (`XamLoaderLaunchTitle("default_mp.xex")`) goes through the app's run request as the other titles' do.
 - **In the app** the title is its own (`Title.isBo2`, title id `415608C3`, the disc's version alone, the DLC entry not
   offered because the packs need the title update, no update repository, no performance reports, the drivers' list of
-  Black Ops'), and the bots' default map is `mp_raid` (`runtime/bo1_bots.cpp`; Black Ops' recipe is the one that runs).
+  Black Ops'), and the bots' default map is `mp_raid` (`runtime/bo1_bots.cpp`; Black Ops' recipe is the one that runs);
+  with bots set, the app asks for the map first, as Black Ops' does (`BotsMap.kt`).
 - **The app's side is checked without the disc** against `config/abi/bo2` and `config/abi/bo2mp`: the code's extent, the
   252 and 313 system calls the executables import, and the SHA-256 of each recompiled tree (`17b00ac4...` and
   `b0e361b2...`), recorded by an Android configure with `-DMW2_SPLIT=game -DMW2_ABI_RECORD=ON`. **They must be recorded
@@ -491,6 +494,8 @@ through Add DLC; the phone's own toolchain package 3 used as it was). Every figu
 | update's campaign `angola` | in play 82.2 s; 60 s: median 115, mean 111.9 fps, chip 6.73 ms |
 | limits (multiplayer) | 90: median 90, mean 87.1; **60: median 58, mean 55.3, min 36: not held in a match's first minute**; 30 not run |
 | Revolution `mp_hydro`, Nuketown 2025 `mp_nuketown_2020` | mounted `dlc1:` and `dlc2:` (the other way round on Windows); both load and play with bots: in play 27.1 s and 26.5 s, median 102.5 and 101 fps, `[e]` 0 |
+| the same, with the packs and the update added to a build made on the Thor (14 Dec 2026, `.t2` app, 3 bots) | the disc's libraries built in 7 min, the update's (616 files) in about 6 more, started by themselves because the update was in the folder; `devmap mp_hydro` by `MW2_CONSOLE="100:devmap mp_hydro"` 100 s into a Raid match, a class chosen: spawned and played at 119 FPS (held by the limit). The bots' map list offers the disc's fourteen maps only: the pack maps are in the game's own private-match list and by the console |
+| Add DLC and a file with a whole header and a damaged block (14 Dec 2026, same app) | Nuketown 2025 with one byte of data block 15000 changed: the build before lists it and Add DLC answers "Those are here already." (SHA-256 on the phone unchanged); the build with `Dlc.verify` names it damaged 3 s after the DLC screen opens (the 1.99 GB Revolution read in 2.2 s, Nuketown 2025 in 0.16 s, the update in 0.13 s) and Add DLC replaces it ("Replaced a damaged copy of: Nuketown 2025."; SHA-256 back to the pack's) |
 | the disc's libraries again | package taken out of the dlc folder: "BO2 multiplayer on Android", `libbo2mpgame.so`, a bots match in play at 26.1 s |
 
 Two app-flow faults found and fixed (`c1f6e668`, with the unit tests `GameBuildNameTest` and `ZombiesLaunchTest`): the build's progress line called the update's campaign

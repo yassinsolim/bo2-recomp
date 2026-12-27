@@ -213,12 +213,23 @@
                     android:layout_height="wrap_content"
                     android:text="@string/section_picture" />
 
-                <androidx.appcompat.widget.SwitchCompat
-                    android:id="@+id/msaa"
-                    style="@style/SettingSwitch"
+                <TextView
+                    android:id="@+id/anti_aliasing_label"
+                    style="@style/SettingLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content" />
+
+                <SeekBar
+                    android:id="@+id/anti_aliasing"
+                    style="@style/SettingSeek"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content" />
+
+                <TextView
+                    style="@style/SettingHint"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/msaa" />
+                    android:text="@string/anti_aliasing_hint" />
 
                 <!-- uClamp: the scheduler's utilization clamp on the game thread,
                      shown only on an Adreno 6xx gen1 (SettingsActivity). -->
@@ -319,6 +330,67 @@
                     android:layout_height="wrap_content"
                     android:text="@string/show_stats_hint" />
 
+                <TextView
+                    style="@style/SettingLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/stats_place" />
+
+                <RadioGroup
+                    android:id="@+id/stats_place"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <RadioButton
+                        android:id="@+id/stats_place_top_left"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/stats_place_top_left"
+                        android:textColor="#E4E9EE" />
+
+                    <RadioButton
+                        android:id="@+id/stats_place_top_center"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/stats_place_top_center"
+                        android:textColor="#E4E9EE" />
+
+                    <RadioButton
+                        android:id="@+id/stats_place_top_right"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/stats_place_top_right"
+                        android:textColor="#E4E9EE" />
+
+                    <RadioButton
+                        android:id="@+id/stats_place_bottom_left"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/stats_place_bottom_left"
+                        android:textColor="#E4E9EE" />
+
+                    <RadioButton
+                        android:id="@+id/stats_place_bottom_center"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/stats_place_bottom_center"
+                        android:textColor="#E4E9EE" />
+
+                    <RadioButton
+                        android:id="@+id/stats_place_bottom_right"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/stats_place_bottom_right"
+                        android:textColor="#E4E9EE" />
+                </RadioGroup>
+
+                <TextView
+                    style="@style/SettingHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/stats_place_hint" />
+
                 <androidx.appcompat.widget.SwitchCompat
                     android:id="@+id/achievement_popups"
                     style="@style/SettingSwitch"
@@ -361,6 +433,7 @@
                     style="@style/SettingHint"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:id="@+id/screen_hint"
                     android:text="@string/screen_hint" />
 
                 <TextView
@@ -731,6 +804,19 @@
                     android:text="@string/gamepad_hint" />
 
                 <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/swap_face_buttons"
+                    style="@style/SettingSwitch"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/swap_face_buttons" />
+
+                <TextView
+                    style="@style/SettingHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/swap_face_buttons_hint" />
+
+                <androidx.appcompat.widget.SwitchCompat
                     android:id="@+id/vibration"
                     style="@style/SettingSwitch"
                     android:layout_width="match_parent"
@@ -882,6 +968,19 @@
                     android:layout_height="wrap_content"
                     android:text="@string/auto_sprint_hint" />
 
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/look_sprint"
+                    style="@style/SettingSwitch"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/look_sprint" />
+
+                <TextView
+                    style="@style/SettingHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/look_sprint_hint" />
+
                 <TextView
                     android:id="@+id/gyro_label"
                     style="@style/SettingLabel"
@@ -926,6 +1025,20 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="@string/invert_gyro_hint" />
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/invert_gyro_vertical"
+                    style="@style/SettingSwitch"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/invert_gyro_vertical" />
+
+                <TextView
+                    android:id="@+id/invert_gyro_vertical_hint"
+                    style="@style/SettingHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/invert_gyro_vertical_hint" />
 
                 <TextView
                     style="@style/SettingHint"
@@ -1021,6 +1134,44 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="@string/relay_address_hint" />
+
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/social"
+                        style="@style/SettingSwitch"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/social_title" />
+
+                    <TextView
+                        style="@style/SettingHint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/social_hint" />
+
+                    <TextView
+                        style="@style/SettingLabel"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/social_address" />
+
+                    <EditText
+                        android:id="@+id/social_address"
+                        android:background="@drawable/bg_field"
+                        android:padding="12dp"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:importantForAutofill="no"
+                        android:inputType="textUri"
+                        android:maxLength="128"
+                        android:singleLine="true"
+                        android:textColor="#E2E8F0"
+                        android:textColorHint="#64748B" />
+
+                    <TextView
+                        style="@style/SettingHint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/social_address_hint" />
 
                     <LinearLayout
                         android:id="@+id/live_sign_in_group"

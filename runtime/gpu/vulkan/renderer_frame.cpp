@@ -1,12 +1,14 @@
 // Command buffers and their submission: the frame slots, the end of a frame,
 // and the title's occlusion queries, which live and die with the render passes.
 #include "renderer_state.h"
+#include "stand_in_constants.h"
 #include "capture.h"
 #include "gpu_time.h"
 #include "picture_probe.h"
 #include "presenter.h"
 #include "texture_cache.h"
 #include "../../log.h"
+#include "../../occlusion_reset.h"
 #include "../../pacing_trace.h"
 #include "../../report.h"
 
@@ -141,9 +143,9 @@ namespace vk::renderer::detail
             if (vkBeginCommandBuffer(command, &begin) != VK_SUCCESS)
                 LOGW("renderer: a frame's command buffer would not begin");
             const VkDescriptorSet sets[2] = { textures, memory };
-            const uint32_t nowhere = 0;
+            const uint32_t nowhere[2]{};
             vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
-                                    bindings::kTextureSet, 2, sets, dynamicOffsets, &nowhere);
+                                    bindings::kTextureSet, 2, sets, dynamicOffsets, nowhere);
         }
 
         void EndRecordedPass(VkCommandBuffer command)
@@ -240,6 +242,23 @@ namespace vk::renderer::detail
         // already true and this costs nothing.
         g.slot = (g.slot + 1) % kFrameSlots;
         g.slotBegins++;
+        // The arena of the slot begun `kFrameSlots` begins ago is written from
+        // here on, and the stand-ins of this frame and the next read the
+        // constants of draws made in it (stand_in_constants.h).
+        for (State::DrawnFrame& drawn : g.drawn)
+        {
+            const stand_in::Kept kept = stand_in::Keep(drawn.draws, drawn.kept, g.arenaMapped, g.slotBegins,
+                                                       kFrameSlots, bindings::kFloatConstants * 16);
+            g.standInsKeptWindows += kept.windows;
+            g.standInsKeptBytes += kept.bytes;
+            g.standInsKeptLost += kept.lost;
+            if (kept.draws && stand_in::Milestone(++g.standInsKeptPasses))
+                LOGI("renderer: stand-in constants kept (%llu times; frame %llu, slot begin %llu): %u draws of the"
+                     " slot written over, %u windows, %llu KB, %u not kept",
+                     (unsigned long long)g.standInsKeptPasses, (unsigned long long)g.frames,
+                     (unsigned long long)g.slotBegins, kept.draws, kept.windows,
+                     (unsigned long long)(kept.bytes >> 10), kept.lost);
+        }
         State::Slot& slot = g.slots[g.slot];
         if (!WaitForSlot(slot, "a frame slot's fence")) return false;
         NoteCompleted();
@@ -290,7 +309,8 @@ namespace vk::renderer::detail
         static_assert(bindings::kArenaSet == bindings::kTextureSet + 1);
         const VkDescriptorSet sets[2] = { static_cast<VkDescriptorSet>(vk::textures::Set()),
                                           g.slots[g.slot].memorySet };
-        const uint32_t dynamicOffsets = vk::pipeline::UniformPixelConstants() ? 1 : 0;
+        const uint32_t dynamicOffsets = uint32_t(vk::pipeline::UniformPixelConstants()) +
+                                        uint32_t(vk::pipeline::PixelRecordBlock());
         Record([=, textures = sets[0], memory = sets[1]](VkCommandBuffer command) {
             BeginRecordedBuffer(command, layout, textures, memory, dynamicOffsets);
         });
@@ -372,7 +392,8 @@ namespace vk::renderer::detail
             const VkPipelineLayout layout = static_cast<VkPipelineLayout>(vk::pipeline::Layout());
             const VkDescriptorSet textures = static_cast<VkDescriptorSet>(vk::textures::Set());
             const VkDescriptorSet memory = slot.memorySet;
-            const uint32_t dynamicOffsets = vk::pipeline::UniformPixelConstants() ? 1 : 0;
+            const uint32_t dynamicOffsets = uint32_t(vk::pipeline::UniformPixelConstants()) +
+                                            uint32_t(vk::pipeline::PixelRecordBlock());
             Record([=, queued = g.command, next = g.gateNext](VkCommandBuffer command) {
                 uint32_t decision;
                 while ((decision = gate->load(std::memory_order_acquire)) == kPending)
@@ -589,9 +610,12 @@ namespace vk::renderer::detail
         if (plan.Any()) RecordReadBack(present);
         if (!Submit(plan.Any())) { Skip("frame submission failed"); return; }
         g.frames++;
+        g.framesWithManySlots += g.slotBegins - g.slotBeginsAtFrame > 1;
+        g.slotBeginsAtFrame = g.slotBegins;
         // This frame's draws are the frame before's from here (State::drawn).
         g.drawnNow ^= 1;
         g.drawn[g.drawnNow].draws.clear();
+        g.drawn[g.drawnNow].kept.clear();
         g.drawn[g.drawnNow].fetchWords = 0;
         g.drawn[g.drawnNow].index.clear();
         vk::textures::NewFrame();
@@ -625,6 +649,7 @@ namespace vk::renderer::detail
         LogFrame(worldDrawn);
         NoteFrame(worldDrawn);
         SceneFrame(worldDrawn);
+        PrepareShadows();
         adaptive::Frame(worldDrawn, SceneNow());
         SetCutsceneActive(!worldDrawn);
         if (worldDrawn)
@@ -731,11 +756,32 @@ using namespace vk::renderer::detail;
 
 // The title's own occlusion query. Everything drawn between the two calls is
 // counted, however many render passes and command buffers that takes.
+//
+// A reset recorded in the command buffer has to be outside a rendering
+// instance, so a bracket ended the instance as it opened, and again as it
+// closed: Black Ops brackets about two dozen sprites' draws a frame (glow
+// quads drawn in the scene's own pass), and on a Mali-G57 that came to 37
+// rendering instances of one draw each, begun and ended with their
+// attachments loaded and stored. Where the device can reset queries from the
+// host (State::hostResetQueries) the bracket's window is reset as it opens,
+// in whatever instance is open, and the instance goes on past both ends of
+// the bracket: only the query begins and ends in it (CloseGuestQuery).
 void vk::renderer::BeginOcclusionQuery()
 {
     if (!g.guestQueries) return;
-    // Any query still open belongs to a bracket the title abandoned.
-    EndPass();
+    // A bracket still open is one the title abandoned (a begin without its
+    // end). Its queries are in the recording, on this very window: reset from
+    // the host, the window would be reset under queries a submission may
+    // still hold (VUID-vkResetQueryPool-firstQuery-02741), and this bracket's
+    // first begin would find its query used (VUID-vkCmdBeginQuery-None-00807).
+    // So that one is reset behind them in the recording, the old way.
+    const bool abandoned = g.guestCounting;
+    if (abandoned && !g.guestBracketsAbandoned++)
+        LOGI("renderer: the title began an occlusion bracket while another was open; this one's queries are"
+             " reset in the command buffer (said once)");
+    const bool fromHost = occlusion_reset::FromHost(g.hostResetQueries != nullptr, abandoned);
+    // Any query still open belongs to that abandoned bracket.
+    if (fromHost) CloseGuestQuery(); else EndPass();
     if (!BeginFrame()) return;
     if (g.guestQueryNext + kMaxGuestQueries > kGuestQueryRing) g.guestQueryNext = 0;
     const uint32_t first = g.guestQueryNext, last = first + kMaxGuestQueries;
@@ -755,12 +801,14 @@ void vk::renderer::BeginOcclusionQuery()
             Read(query);
         }
     const VkQueryPool pool = g.guestQueries;
-    Record([=](VkCommandBuffer command) {
-        vkCmdResetQueryPool(command, pool, first, kMaxGuestQueries);
-    });
+    if (fromHost)
+        g.hostResetQueries(g.device, pool, first, kMaxGuestQueries);
+    else
+        Record([=](VkCommandBuffer command) { vkCmdResetQueryPool(command, pool, first, kMaxGuestQueries); });
     g.guestQueryFirst = first;
     g.guestQueryCount = 0;
     g.guestCounting = true;
+    if (fromHost && (g.currentColour || g.currentDepth)) OpenGuestQuery();
 }
 
 // Not submitted here: the count goes out with the rest of the frame and is
@@ -772,7 +820,7 @@ bool vk::renderer::EndOcclusionQuery(uint32_t tag, uint64_t& samples)
 {
     samples = 0;
     if (!g.guestQueries || !g.guestCounting) return true;
-    EndPass();
+    if (g.hostResetQueries) CloseGuestQuery(); else EndPass();
     g.guestCounting = false;
     const uint32_t counted = g.guestQueryCount;
     g.guestQueryCount = 0;

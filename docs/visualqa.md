@@ -118,7 +118,21 @@ as the recognition mistakes letters. A `Step` waits for a phrase (`!phrase` for 
 either), sends its presses live, and lets the menu answer; `only_if` makes a step of a menu that only some
 profiles meet (Choose Specialist, the tutorial a profile that has not chosen one gets: RB, the left stick to
 the right, A, A; the screen decides, not the files of the profile). A wait that runs out fails the run at that
-step, with its name and what the screen read (`step`), and `steps.txt` of the run lists the steps made. The step
+step, with its name and what the screen read (`step`), and `steps.txt` of the run lists the steps made;
+`reads.txt` beside it has a line for each read of the screen (the seconds since the file's first line, then the words; it is
+whatever was on the screen, so it stays with the run's files and is not pasted into a PR, an issue or the CHANGELOG). Two
+kinds of line in it are not reads and begin `--`, which no read's words do: `-- sent for the step "<name>": <script>`
+when a step's live script had been written to the phone (its first 80 characters), so the reads have a place among
+the presses, and `-- not read: <reason>` for a read that failed, at the time it failed. The reason of a failed
+screenshot is what the call gave (`screencap returned <code>, <n> bytes of output, error text: <adb's own, 200
+characters at most>`, or `screencap did not end in 60 s`). In a reason the phone's serial is written `<serial>`,
+the temp folder `<temp>` and the user's folder `<home>`; a path that a cut or a line break of the text divides is
+not found, so a line is read before it is quoted. The report's `step` finding has the first part of the reason
+only: it keeps 160 characters of `the screen could not be read: <reason>`, and the whole is in `reads.txt`.
+A failed screenshot or a failed recognition ends the menu script at that step, at the first one: the seconds in
+the finding are those the step had run until then, not its time limit. A read that fails with an error of the PC's
+files (adb not found, the picture not written) is not caught by the script: its thread ends, `reads.txt` has the
+`-- not read` line and the report has no `step` finding for it. The step
 that starts a level (`starts_level`) fixes which `in play at` of the log is the level's: the one after it (the
 zombies' title does not log its own lobby as one on a Flip 2, its opening film is skipped by a step that waits
 for "Press A to skip", and the run is judged from the level).
@@ -162,12 +176,48 @@ the Flip 2).
 One read of a frame is not a verdict: the recognition loses a menu's words now and then, and on two of six Thor runs
 of `mw3-bots` (`mb-f1`, `mb-f3`, Thor120Sweep's gate) one read without the menu's words (a garbled or a transitional frame; the recordings show CHOOSE TEAM on screen) right after CHOOSE TEAM was taken for a screen already past it, nothing
 was pressed, and the walk's stick moved the cursor of the team menu for 20 s of what was judged as play (both runs
-PASSED; `steps.txt` lacked "team select" and "class select", the recordings showed the menu). A step with `only_if`
-and `passed` now takes its menu for gone only when three more reads, 0.7 s apart, do not show it either (`stays`),
-and a `passed` screen counts only when it stays on the next two reads (`wait_stable`). An `only_if` of several words
-(`a|b|c`, a menu known by any of them) is gone only when none of them is on screen (`screen.absent`: `!a&!b&!c`;
-`!a|b|c` reads "no a, or b, or c", which three reads of the menu itself satisfy through `b`, so one read that lost all
-its words would have been confirmed as the menu gone).
+PASSED; `steps.txt` lacked "team select" and "class select", the recordings showed the menu). Words that are not read
+do not show a menu gone either, however many reads agree: in run `m3o5` CHOOSE TEAM was up for the whole run, four
+reads in a row after the wait's did not say so, and the frames of its recording, one a second, lose the menu's words in
+69 of 170, six in a row at most, with nothing in those reads that says what else is there. A step with `only_if` and
+`passed` that has not pressed its menu therefore reads the screen for its `passed_timeout` (`menu_or_next`, a read
+every 0.7 s): when the menu's words are read it is pressed like any other; when the next menu's words are read
+(`next_menu`: the class menu's, for the team menu) it is passed without a press; when neither is read in that time
+the run stops at the step under its `fail` name with the last read, and nothing more is sent, so it is never walked
+in. One menu is passed that no read showed: the menu before it was pressed twice (a press that falls in the
+first-visit hold is kept and made later, so the second can take the next menu) and the step's whole time of reads
+showed no menu's words at all; the walk then begins up to 30 s later than it did before. A match's last menu has no
+menu after it and nothing that stands for the match: the match's screen reads as noise, the log's `in play` lines come
+while the team menu is still up (27 `mw3-bots` runs that played and `m3o5` have them before the team menu's press),
+and an `input: live` line says only that the game read a script the run wrote. So a last menu that is gone with no
+press of the run's is a stop, not a pass. What is not covered: after a step's own press its menu still counts as left
+when its words are gone on three agreeing reads, so a press the title never takes, followed by three reads in a row
+that lose the menu, passes it. For the team menu the class step then stops the run (the team menu's words are read
+again, the class menu's never); for the last menu no step stops the run then, and the walk goes into the menu. Such a
+run is failed after it instead, by the check `menu` (`menu_in_play`), which is made at the end of a phone run only:
+`analyse` on a kept recording does not read for a menu, and neither does a `windows` run. Up to ten frames of
+the judged play (`MENU_PICTURES`; the middle of ten equal parts of it, and never closer together than
+`MENU_PICTURES_APART`, 7 s, so a shorter play gives fewer) are read for the words of every step that has `only_if` and
+`passed`, and one frame that reads a menu's words fails the run: the finding names the step, the frames' seconds and
+what the first one read, and that frame is kept in `pictures/`. `report.txt` has a line `menus:` with how many of the
+frames could be read. Ten, because one is not enough: of the frames of `m3o5`'s recording any single one loses the
+menu four times in ten, five frames 7 s apart lose it in all five from some seconds, and ten 7 s apart read it in at
+least one from each of the 107 seconds they can begin at. On `m3o5` itself the check reads CHOOSE TEAM in 8 of its 10
+frames (83 s to 316 s). On the 39 runs that passed and kept a recording (Black Ops 11, Call of Duty 4 7, Modern
+Warfare 3 15, World at War 6; 25 campaign runs among them, read for their title's match menus) it reads a menu's
+words in 0 of 374 frames, and 323 of the 374 could be read, 6 of 8 in the worst run. How many frames can be read is
+not repeatable: the same ten frames of a Black Ops match with bots (`b1b1`) gave 5 of 10 on one pass and 6 of 10 on
+the next, so these are the counts of one pass over the kept recordings on this PC. On the two end pictures of the
+226 gate runs that kept them it reads a menu's words in 0 of the 426 of the 213 that passed, in both of `m3o5`'s and
+in 0 of the 24 of the 12 other failed runs. A run of which no frame could be read fails too, as "not known": no
+recording above had fewer than 4 frames read, while both end pictures read as nothing in 5 of the 226 runs, which is
+why the check reads the recording and not those two. What it does not do: it reads after the run, so it stops
+nothing earlier and the walk is still written into the menu; a run with no recording of its play is judged as before
+and `menus:` says it was not read; and it is counted on no recording of Ghosts or Advanced Warfare (none is kept)
+and, for Modern Warfare 2, only on two failed runs (0 of 20 frames).
+A `passed` screen counts only when it stays on the next two reads (`wait_stable`). The `passed` phrase of a menu known
+by several words (`a|b|c`, any of them shows it) names each one: `!a&!b&!c`; `!a|b|c` reads "no a, or b, or c", which
+a read of the menu itself satisfies through `b`.
 A menu that really was gone
 is listed in `steps.txt` as "team select (passed without a press)", so every PASS lists the same steps. The play
 window of a scenario whose menus are steps begins at the second the game read the live script of the step marked
@@ -217,8 +267,9 @@ with what they were measured against.
 
 | check | fails when | measured |
 |---|---|---|
-| `flicker` | the whole frame's brightness steps 5 levels or more away from both neighbours for one frame, every region with it (the tenth that stepped least by 0.4 of the middle one's step) | Advanced Warfare's gamma fault: 13.4 levels on each of 33 flashes, the least region 0.56 to 0.79 of the middle; with Brightness four steps down 0.4 levels; the largest clean step 2.4; a weapon's flash, sparks and explosions step 6 to 40 levels with the least region at 0.00 to 0.25 |
-| `local-flicker` | where the scenario is calm, a patch at least 20 screen pixels thick and 0.4% of the frame (more in a turn: +12% of the share of the picture that is moving, measured between the two neighbours and against the frame before, whichever is larger) differs from both neighbours for one frame and is in neither of them at another place, and is not an upright band (at most 0.25 of the width, from the top of what is seen down 0.7 of the height or more, with 0.2 of the picture moving: a post passed too close to be in a neighbouring frame); once in a run | the sun shadow's wedge 3 to 29% of the frame; lit patches through a doorway 0.8 to 0.9%; Dome's shadow lost for a frame in a turn 8.0% with 43% moving; Rust with half its draws missing for a frame 7.5%; clean play standing still at most 0.14%; a beam crossing a dark shed in a jump at 120 Hz 2.6% with 20% moving |
+| `flicker` | the whole frame's brightness steps 5 levels or more away from both neighbours for one frame, every region with it (the tenth that stepped least by 0.4 of the middle one's step); a `note`, not a failure, when it is one of a train of light alternating over the whole scene (below) | Advanced Warfare's gamma fault: 13.4 levels on each of 33 flashes, the least region 0.56 to 0.79 of the middle; with Brightness four steps down 0.4 levels; the largest clean step 2.4; a weapon's flash, sparks and explosions step 6 to 40 levels with the least region at 0.00 to 0.25; Black Ops' light alternating over the whole scene, 7 bursts in 0.6 to 0.7 s, whole-frame steps of 20 to 50 levels (a note) |
+| `solid-patch` | where the scenario is calm, or within 1 s of the log's "adaptive: the sun's shadows on" or "off", a patch of 0.6% of the frame or more turns pure black (no colour over 12 of 255) or pure white (none under 245) in one frame, stays so for three different frames or more and at most 0.5 s with its shape kept, and the picture is then what it was; elsewhere in a fight a `note` | World at War on Dome as the sun's shadows come on, two runs that passed before: sunlit ground white (1.3% of the frame, 6 different frames) and whole objects black (5.6%, 3 frames); more below |
+| `local-flicker` | where the scenario is calm, a patch at least 20 screen pixels thick and 0.4% of the frame (more in a turn: +12% of the share of the picture that is moving, measured between the two neighbours and against the frame before, whichever is larger) differs from both neighbours for one frame and is in neither of them at another place, and is not an upright band (at most 0.25 of the width, from the top of what is seen down 0.7 of the height or more, with 0.2 of the picture moving: a post passed too close to be in a neighbouring frame); once in a run | the sun shadow's wedge 3 to 29% of the frame; lit patches through a doorway 0.8 to 0.9% (65 in 9 s at one place, many 0.02 to 0.1 s apart: still failed); Dome's shadow lost for a frame in a turn 8.0% with 43% moving; Rust with half its draws missing for a frame 7.5%; clean play standing still at most 0.14%; a beam crossing a dark shed in a jump at 120 Hz 2.6% with 20% moving; Modern Warfare 2's hangar, a soft glow at a soldier in front of a vehicle, 0.7% for one frame at 204.37 s in one recording (the same line-up in a second recording shows none, and no repetition could be measured): failed, as a lone patch of 2.9% in that second recording (a camouflage net's texture on a crate stack, at 198.08 s) is |
 | `blocks` | eight or more squares of one size (26 to 38 px a side, as wide as high to within 3 px, the middle one filling 0.86 of the box round it) stand in rows and columns on one lattice, in three frames | the lattices of Call of Duty 4's Bog, Modern Warfare 3's Dome and Modern Warfare 2's S.S.D.D. on the phone's own driver: 9 to 59 blocks 30 to 36 px a side, regularity 0.94 to 1.00, filling 0.87 to 1.00 of their boxes (Dome's 0.86 or more in 436 of 477 frames); clean play at most 5 alike and not in rows; Solar's honeycomb wall and a grille's slots stand in rows and are 46 by 42 and 26 by 18, and the honeycomb from further off and a rack of pipes are a block's size and round, filling 0.81 to 0.85; a perforated screen on Riot, Rust's wire fence and Dome's window grilles are square and in rows, 16 to 22 px |
 | `black`, `white`, `uniform` | in play, 97% of the frame is black, or 60% white or nothing in it darker than level 150, or its spread is under 3 levels, for five seconds; black that lies wholly between 2 s before and 15 s after a level came into play (each `in play at` of the log) is that level's opening fade and only a `note` | a level's own fades are under five seconds (Black Tuesday's: four); Black Ops III's Shadows of Evil opens on 5.4 s of black from 1.0 s before its `in play at` |
 | `missing` | where the scenario is calm, four or more neighbouring regions (of 16 by 9) go from textured to one flat colour between two frames while no more than a fifth of the rest of the picture changes and no region beside them was that colour without texture the frame before, twice in a run; a single column of them all one colour (to 8 levels) does not count | the wedge does, with a tenth of the rest changing; a walk up to a dark wall goes flat with 0.45 to 0.58 of the rest changing; a bare wall sliding in as an edge slides out in a turn is the colour of the region beside it to 1 to 4 levels; a pillar strafed past close by fills one column of five or six regions with its one colour, 0 to 4 levels apart |
@@ -229,6 +280,7 @@ with what they were measured against.
 | `pop-in` | after the first 30 seconds of play, the renderer still stops to read new textures in more than half the seconds | a fresh install reads them in about a tenth |
 | `driver` | the run was not on the driver asked for (the Turnip the build carries, unless `--driver system`) | |
 | `no-level` | a scenario that names its level (Black Ops III's) has fewer `in play at` lines in the log than the level needs: a menu kept the script in the lobby, whose frames count as play | a fresh profile's Choose Specialist held a run for 190 s and `bo3-bots` passed it with "nothing found" |
+| `menu` | in a scenario whose menus are steps, one of up to ten frames of the judged play, at least 7 s apart, reads the words of a menu's step (above); also when none of the frames could be read | `m3o5`: CHOOSE TEAM in 8 of 10 frames of a run the steps had passed; 0 of 374 frames of 39 passed runs |
 
 Where a scenario says it rains (`bo3-soe`) a drop close to the camera is a bright
 bar for one frame, in neither neighbour: a patch brighter than the frames either side,
@@ -237,6 +289,26 @@ at most 6% of the width and five times higher than wide, is a `note` from
 measured was 19 by 175 pixels of 480 by 270 (1.6% of the frame) with the view standing,
 and thin ones of 7 by 27 to 39 in the same second, in the pictures round it too. A broad,
 squat or darker patch on that map is judged as before.
+
+`solid-patch` (`tools/visualqa/solid.py`) is for what `local-flicker` cannot see, a fault
+that lasts longer than one frame. Both faults it was made on are World at War on the
+Flip 2, 22 and 23 December 2026, at the moment the sun's shadows come on. On 108 other
+recordings of the Flip 2 (about 836,000 frames of 19 scenarios) it fails none; the
+nearest was a dark gap behind a rock walked past, three frames with 0.29 of it moved.
+What it does not see:
+
+- a fault of two frames (a muzzle's flash is as long), or one that stays over 0.5 s;
+- what is black at another place in every frame because the view turns: in another run on
+  23 December a banner was missing for five frames and part of a floor for two as the
+  view turned, seen by eye, and the check says nothing;
+- a patch that comes or goes while more of its colour, a quarter of its size or more, stands within reach (72 by 40
+  pixels of the 480 by 270 picture): it is taken to have moved there;
+- a fault that is dark or pale and not pure black or white;
+- a patch whose surroundings change while it is there, by more than the view's turn.
+
+In a fight, away from a switch of the sun's shadows, it only says a `note`: there it
+finds explosions' white middles and rooms a muzzle's flash lights. Three frames is
+exactly what the black fault lasted, so there is no margin on that side.
 
 Where a scenario says its map has a wall built of blocks a block's size
 (`Context.block_wall`), a lattice the block check finds there is that wall when it
@@ -289,6 +361,80 @@ before that second is judged as before.
 
 What is left out, and why:
 
+- **Light alternating over the whole scene.** A whole-frame step that is one frame
+  long is a fault (`flicker`), unless it is inside a train of such steps whose
+  alternation is not of the one-frame kind that the known slot faults are (the
+  renderer keeps three frame slots; the faults known are one frame long): then the
+  train is one `note`, said and not judged, and a one-frame patch of 0.4 of the frame or
+  more (`Thresholds.strobe_patch`: that is the whole scene's own step as `local-flicker`
+  sees it) is not judged either, on the frames the train names: its peaks, its one
+  state of one frame and its one frame that steps away and back (below), not over the
+  train's whole span. In the three recordings the patches on such frames are 44.6 to
+  70.3% of the frame. Any other patch inside a train, a smaller one or one of any size
+  on another frame, is judged like any other. A train is at least six
+  whole-frame steps (`Thresholds.strobe_jumps`, `Thresholds.strobe_share`: at least half of the regions stepping with each, by 0.4 of the whole frame's step; `flicker` asks for nine tenths, but dark parts of a room stay dark: 0.54 to 0.95 of the regions were measured in the big steps), each within 0.25 s of the one before (`strobe_gap`), the whole
+  train within 1 s (`strobe_seconds`; the longest measured is 0.67 s), counting frames that differ from the one
+  before (a game at 30 a second, recorded twice a frame, counts its own).
+  The picture is split into lit and dark states at the middle of the train's two
+  levels; the median lit state and the median dark state must each last 2 frames
+  or more (`strobe_frames`), the period, onset to onset, must be 4 frames or more,
+  and at most one state of the train may be shorter than 2 frames: one state of one
+  frame is excused, and the note then says "one state of one frame inside" and gives
+  the shortest state inside. A frame that steps away from both its neighbours and
+  back without leaving its state (by `whole_flash_levels`, the two neighbours within
+  half the step of each other), inside the train or in a state cut by its end, is
+  counted with the states of one frame: one in all is excused (the note: "one frame
+  that steps away and back inside") and two fail. One kind is not counted: a lit
+  frame brighter than both its neighbours, in a lit state of 2 frames or more that
+  the train counts (not one cut by its end: no burst is there), taken as the burst's
+  own peak, one in each burst at most (the 169.6 s trains have two, one and one); the
+  note gives the number ("N lit frames brighter than both their neighbours, not
+  counted"). A second one in the same burst is counted like a frame that steps away
+  and back. The train's first and last bursts are counted like the
+  others; only a state that goes on past the train's first or last step is not (the
+  dark frame before the first burst a little lighter than the ones before it: that
+  step leaves the picture dark, and the dark state is as long as the dark before it;
+  b1c4's train of that moment, below, begins so). A train with two or more such states is not said, and the
+  one-frame rule fails it (a light on for 1 frame in 5 at a fixed period fails). A
+  train that is too long (over 1 s) or has too few steps is not said either, and
+  nothing fails by that: its steps are judged one by one as before. Where it was
+  seen: Black Ops, Operation 40
+  (Flip 2, 21 December 2026), run 169.6 to 170.3 s, the same scripted moment in
+  three recordings that look at the same wall (b1c3, b1c4, b1c6): 7 lit bursts of 2
+  to 6 frames, one every 5 to 6 frames, the HUD and the ammunition unchanged at that
+  moment (each of the three holds exactly one state of one frame inside). On later
+  trains the ammunition counter falls while the picture alternates (frames cropped
+  and labelled lit or dark by the rule's own split). b1c6, 189.6 s: 23 to 20, three
+  drops 5 frames apart, each two frames before a rise: a weak one under the split,
+  then the first two lit bursts; the third lit burst with none, the fourth not looked
+  at. b1c4, 189.7 s: 24 to 20, four drops 5 frames apart, the first during a weak
+  rise under the split, the other three one frame after the first lit frame of a
+  burst. b1c4, 225.7 s: 09 to 05, four drops 5 frames apart, the first on the first
+  frame of a weak rise under the split, the other three on the first lit frame of a
+  burst; no drop is seen at the train's first lit burst, and the sheet says little of
+  it: the counter is not on screen in the three frames before that burst (it appears
+  on the burst's first frame, at 09). The other trains (b1c3 at
+  297.7 s, b1c4 at 297.6, 333.6 and
+  345.6 s) were not looked at, and the cause of the 169.6 s train is not shown. The
+  note says: light alternating over the whole scene, seen with gunfire in Black Ops
+  (b1c3, b1c4, b1c6); the cause of this train is not shown; not compared with a
+  console. All three recordings get it at 169.6 s. What that
+  costs, said plainly: a real fault that alternates the whole picture in states of
+  two frames or more, six steps in 1 s at a period of four frames or more, with one
+  state of one frame, or one frame that steps away and back, inside at most, is a
+  note, not a failure; so is one that only makes one lit frame in each burst brighter
+  than both its neighbours (in any number of bursts), and so are both together; and so is a brighter patch of
+  half the frame, one frame long, on such a peak frame, once in each burst: neither
+  check judges it (a patch of 0.3 of the frame there fails). The gamma fault, and every
+  fault the labelled set has, is one frame long and alone, and is still caught. The
+  picture is the only evidence: no line of the log, no shadow switch and no
+  pipeline built near a frame excuses a step (World at War's lone white floor at
+  93.4 s fails, with the sun's shadows switching on in that very frame).
+- **A glow seen once.** A local patch that appears once (Modern Warfare 2's
+  hangar, a soft glow at a soldier at 204.37 s, 0.7% of the frame for one frame)
+  fails. No rule excuses it: the second recording of that line-up shows none,
+  nothing in the logs or the pictures says the game draws it, and no repetition
+  could be measured.
 - **The HUD and the touch controls** are masked (`frames.py`, `MASKS`): the
   minimap, the score, the weapon and the compass change every frame and say
   nothing of the world. A run's own app has its touch controls and
@@ -304,7 +450,20 @@ What is left out, and why:
   `local-flicker` and `missing` judge, from it they only remark (a `note`
   with the count and the largest patch's picture). So a match is walked
   through empty first and its bots join afterwards, and the player fires in
-  the fight alone. `flicker` judges throughout: an effect lights the
+  the fight alone. A match's fight begins no later than its first bot
+  spawns: the log's first `bots: Bot ... spawned` line moves the second
+  forward when it comes before the scenario's own (World at War's bots
+  spawned 5 to 10 s before it in eight runs on the Flip 2, and in one run
+  shot the player 4 s after they spawned). What that costs, in the Flip 2
+  runs kept at 132c3f15 (the first spawn's second, by title): Modern
+  Warfare 2 79.9 to 84.5 s (about 28 s of the 40 that were judged are
+  remarked now), Call of Duty 4 95.3 to 96.8 s (about 14 s), World at War
+  99.9 to 104.7 s (about 8 s), Modern Warfare 3 108.5 to 121.5 s (none,
+  but in one run 1.5 s). A fault that lasts one frame and falls in those
+  seconds is a note now, not a failure; the other titles' bots do not
+  write the line and are judged as before. The player's own first burst
+  can come before the first bot spawns, and is judged there.
+  `flicker` judges throughout: an effect lights the
   regions near it, the gamma fault every region.
 - **Things that move.** A post, a shadow's band or a ribbed wall passing
   close in a fast turn moves further in a frame than it is thick, and where

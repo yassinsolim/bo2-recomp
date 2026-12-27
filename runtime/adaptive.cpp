@@ -85,6 +85,8 @@ namespace
     double g_chipSeconds = 0, g_processorSeconds = 0;
     // Read by the title's thread at every present, and by the app's.
     std::atomic<bool> g_shadows{ false }, g_shadowsFollow{ true };
+    // The shadows are near (Governor::ShadowsNear), and the renderer has what they draw with (ShadowsReady).
+    std::atomic<bool> g_shadowsNear{ false }, g_shadowsReady{ true };
     std::atomic<uint32_t> g_scenePercent{ 100 };
     // The rate the display is asked for (Governor::Display); 0 before the
     // first frame. Read by the surface's vote and the app.
@@ -134,6 +136,11 @@ namespace
         g_governor.Start(rate ? g_steps : std::vector<uint32_t>{ frame_rate::Limit() }, rate,
                          g_shadowsFollow.load(std::memory_order_relaxed), Fastest());
         g_display.store(g_governor.Display(), std::memory_order_relaxed);
+        const bool even = env::Flag("MW2_EVEN_PACING");
+        g_governor.EvenPacing(even);
+        if (even)
+            LOGI("adaptive: even pacing (MW2_EVEN_PACING): under Auto the hold goes to half the display's rate when more"
+                 " than a quarter of the frames take two blanks, and back when the frame's work has room");
         std::string list;
         for (const uint32_t step : g_steps) list += (list.empty() ? "" : ", ") + std::to_string(step);
         LOGI("adaptive: the run follows what this device sustains: the frame rate %s, the sun's shadows %s;"
@@ -292,6 +299,7 @@ void adaptive::Frame(bool world, const Scene& scene)
     if (play)
     {
         window.fps = double(w.intervals) / playSeconds;
+        window.shadowsReady = g_shadowsReady.load(std::memory_order_relaxed);
         if (busy) window.gpuMs = w.busyAtFullNs / 1e6 / double(w.frames);
         // Its work alone: waiting for the chip, the display or the recorder
         // is time another rate would not need.
@@ -301,6 +309,18 @@ void adaptive::Frame(bool world, const Scene& scene)
         window.compilingMs = took(report::kCompiling) / 1e6 / double(w.frames);
         window.sceneWhole = !scene.dynamic || w.deepest == 0;
         window.sceneAtFloor = !scene.dynamic || scene.level + 1 >= scene.levels;
+        // How many of the window's intervals took two blanks of the display and three or more (Governor::EvenStep).
+        if (const double periodNs = frame_rate::DisplayPeriodNs(); periodNs > 0)
+        {
+            window.refreshHz = 1e9 / periodNs;
+            window.intervals = w.timed;
+            for (uint32_t frame = 0; frame < w.timed; frame++)
+            {
+                const double blanks = double(w.frameMs[frame]) * 1e6 / periodNs;
+                if (blanks >= 2.5) window.threePlus++;
+                else if (blanks >= 1.5) window.twoBlanks++;
+            }
+        }
     }
     w.began = now;
     w.playNs = 0;
@@ -347,6 +367,8 @@ void adaptive::Frame(bool world, const Scene& scene)
             for (uint32_t frame = 0; frame < w.timed; frame++) g_tally.Frame(w.frameMs[frame]);
             g_tally.Window(window);
         }
+        else
+            g_governor.LeftPlay();
         w.timed = 0;
         if (play && g_governor.Feed(window))
         {
@@ -365,6 +387,7 @@ void adaptive::Frame(bool world, const Scene& scene)
             g_changes.push_back({ at, what });
             g_shadows.store(g_governor.Shadows(), std::memory_order_relaxed);
         }
+        g_shadowsNear.store(g_governor.ShadowsNear(), std::memory_order_relaxed);
         if (play && g_playSeconds - g_said >= kSayEvery)
         {
             g_said = g_playSeconds;
@@ -400,6 +423,9 @@ bool adaptive::GiveUpShadows()
                           "the sun's shadows off: the graphics chip is late" });
     return true;
 }
+
+bool adaptive::ShadowsNear() { return g_shadowsNear.load(std::memory_order_relaxed); }
+void adaptive::ShadowsReady(bool ready) { g_shadowsReady.store(ready, std::memory_order_relaxed); }
 
 void adaptive::PlayerSetLimit(uint32_t limit)
 {

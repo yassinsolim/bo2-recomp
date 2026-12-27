@@ -222,6 +222,30 @@ enum class Title(val library: String, val executable: String) {
          */
         val hasPictureShape: Boolean = true
 
+        /**
+         * Screen, Ultrawide (PictureShape, MW2_RENDER): the titles that can
+         * be given a frame of another shape than the console's 16:9, so the
+         * picture has a wide screen's own shape. Modern Warfare 2 alone: its
+         * video configuration is written over (runtime/title.h,
+         * T_R_SetVidConfig); the others are given sizes of the console's
+         * shape only, or none (runtime/render_size.cpp, render::Frame).
+         */
+        val hasUltrawide: Boolean = isMw2
+
+        /**
+         * Anti-aliasing, the multisampled stops (AntiAliasing, 2x and 4x):
+         * the titles whose picture is whole with multisampling on every
+         * chip are offered them everywhere; this one's is not known to be.
+         * World at War's came out black with it on a Mali-G57, at the
+         * title's own count and at four, and whole on an Adreno 650 at
+         * Off, 2x and 4x (docs/rendering.md, Multisampling; the cause on the
+         * Mali is open). It has the stops on a Qualcomm Adreno
+         * (AntiAliasing.multisampling) and is offered Off and FXAA on an ARM
+         * Mali, on any other chip and before the chip is known, where a 2x or
+         * 4x stored for it draws as Off.
+         */
+        val multisamplingAdrenoOnly: Boolean = isWaw
+
         /** The title an executable's name on the disc belongs to, if this app carries it. */
         fun forExecutable(name: String): Title? = carried.firstOrNull { it.executable == name }
     }

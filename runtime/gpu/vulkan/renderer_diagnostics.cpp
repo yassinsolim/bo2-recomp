@@ -1080,6 +1080,9 @@ void vk::renderer::Report()
          (unsigned long long)g.frames, (unsigned long long)g.drawsRecorded,
          (unsigned long long)g.draws, (unsigned long long)g.resolves,
          (unsigned long long)g.depthResolves, g.pipelineCount, g.shaderCount);
+    if (g.stencilCopies)
+        LOGI("renderer: %llu of the depth resolves copied their stencil out as well, for a title that"
+             " fetches the copy as 8_8_8_8", (unsigned long long)g.stencilCopies);
     if (const GatheredCounts& made = Gathered(); made.draws)
         LOGI("renderer: %llu draws made, %llu of them in %llu runs made with one call each,"
              " %llu on their own", (unsigned long long)made.draws.load(),
@@ -1090,6 +1093,11 @@ void vk::renderer::Report()
              " index stream ended, another call came between, a draw was skipped); %llu hardware draws that sent no"
              " depth or stencil tests of their own were sent the last ones again (MW2_STATE_AT_DRAWS=%u)",
              (unsigned long long)made.bare.load(), (unsigned long long)made.testsAgain.load(), dispatch.stateAtDraws);
+    if (g.recordBlockBinds || g.recordBlockShared)
+        LOGI("renderer: %llu draws bound set 2 again for their record's block alone, %llu of them draws that would"
+             " have joined the hardware draw before; %llu draws with another record read the same from the block"
+             " and bound nothing (MW2_PIXEL_RECORD_BLOCK)", (unsigned long long)g.recordBlockBinds,
+             (unsigned long long)g.recordBlockCuts, (unsigned long long)g.recordBlockShared);
     if (g.cutoutsOwed)
         LOGI("renderer: %llu hardware draws of a cutout that writes its depth sent no tests of their own, in %llu of"
              " %llu frames: what a Mali's driver at r38 to r44 draws whole unless they are sent again"

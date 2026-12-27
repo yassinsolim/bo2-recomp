@@ -2,6 +2,7 @@
 // rendering instances they are drawn in, and clearing them.
 #include "renderer_state.h"
 #include "../../log.h"
+#include "msaa_choice.h"
 
 #include <algorithm>
 
@@ -119,12 +120,13 @@ namespace vk::renderer::detail
     // MW2_MSAA=<n> draws every surface the title multisamples at n instead --
     // 8 on most devices -- for seeing that it works: at the console's own 2x,
     // upscaled from 1024x600 to the window with a linear blit, the difference is
-    // slight. A count past what the device offers is rounded down to what it has.
+    // slight. A count past what the device offers is rounded down to what it has;
+    // a count outside 2 to 8 is none (msaa_choice.h).
     VkSampleCountFlagBits HostSamples(uint32_t guestSamples)
     {
         if (!g.msaa) return VK_SAMPLE_COUNT_1_BIT;
-        static const uint32_t forced = uint32_t(env::Number("MW2_MSAA"));
-        if (forced > 1 && guestSamples)
+        static const uint32_t forced = msaa::ForcedFromEnv();
+        if (forced && guestSamples)
         {
             for (uint32_t bit = 64; bit > 1; bit >>= 1)
                 if (bit <= forced && (g.sampleCounts & bit)) return VkSampleCountFlagBits(bit);
@@ -518,7 +520,7 @@ namespace vk::renderer::detail
 
     // The same for a depth target, whose resolve is a render pass over the
     // rectangle with nothing drawn in it.
-    VkImage BeginReadingDepth(Target& target, VkOffset2D at, uint32_t width, uint32_t height)
+    VkImage BeginReadingDepth(Target& target, VkOffset2D at, uint32_t width, uint32_t height, bool stencil)
     {
         if (target.samples == VK_SAMPLE_COUNT_1_BIT)
         {
@@ -535,7 +537,7 @@ namespace vk::renderer::detail
         ResolveDepthInto(target, at, width, height, target.singleImage, target.singleView,
                          VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT);
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, stencil);
         return target.singleImage;
     }
 
@@ -546,17 +548,20 @@ namespace vk::renderer::detail
     // a surface nothing was drawn at. The stencil is attached too, loaded and
     // stored, so the target's stays what it was: a view of both aspects
     // attached as depth alone would leave it to how a driver keeps the two
-    // together. Nothing reads a resolved stencil, so it is not resolved where
-    // the device allows (State::stencilUnresolved), and resolved alike where
-    // not. The target stays an attachment throughout; `into` goes from
-    // `before` (last used by `usedBy`) to `after`, for `readAs` at `readBy`.
+    // together. Nothing reads a resolved stencil but a title that fetches the
+    // depth's copy as 8_8_8_8 (`stencil`, State::stencilFetched), so without
+    // that it is not resolved where the device allows
+    // (State::stencilUnresolved), and resolved alike where not: its first
+    // sample, which every device with a depth resolve has. The target stays an
+    // attachment throughout; `into` goes from `before` (last used by `usedBy`)
+    // to `after`, for `readAs` at `readBy`.
     void ResolveDepthInto(Target& target, VkOffset2D at, uint32_t width, uint32_t height,
                           VkImage into, VkImageView intoView, VkImageLayout before, VkPipelineStageFlags usedBy,
-                          VkImageLayout after, VkAccessFlags readAs, VkPipelineStageFlags readBy)
+                          VkImageLayout after, VkAccessFlags readAs, VkPipelineStageFlags readBy, bool stencil)
     {
         const VkImageView view = target.view;
         const VkRect2D area{ Scaled(at, target.scale), Scaled(VkExtent2D{ width, height }, target.scale) };
-        const bool stencilUnresolved = g.stencilUnresolved;
+        const bool stencilUnresolved = g.stencilUnresolved && !stencil;
         Record([=](VkCommandBuffer command) {
             // The draws before it wrote the depth.
             VkMemoryBarrier written{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };

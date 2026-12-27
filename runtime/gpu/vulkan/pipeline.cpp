@@ -2,12 +2,14 @@
 #include "bindings.h"
 #include "bc_decoder.h"
 #include "../../env.h"
+#include "../../occlusion_reset.h"
 #include "../../log.h"
 #include "../../platform.h"
 #include "../../report.h"
 #include "parallel_pipelines.h"
 #include "lose_device.h"
 #include "pipeline_cache_rules.h"
+#include "record_block.h"
 
 #ifndef MW2_HAVE_VULKAN
 // No loader, so nothing here can be built. The callers all tolerate a device
@@ -28,6 +30,7 @@ void*    vk::pipeline::PhysicalDevice() { return nullptr; }
 void*    vk::pipeline::Queue() { return nullptr; }
 uint32_t vk::pipeline::QueueFamily() { return 0; }
 bool     vk::pipeline::PreciseOcclusionQueries() { return false; }
+bool     vk::pipeline::HostQueryReset() { return false; }
 float    vk::pipeline::MaxAnisotropy() { return 1.0f; }
 bool     vk::pipeline::NonSeamlessCubes() { return false; }
 uint32_t vk::pipeline::MultiDraw() { return 0; }
@@ -38,11 +41,13 @@ bool     vk::pipeline::HasExtendedDynamicState() { return false; }
 bool     vk::pipeline::LegacyMode() { return false; }
 bool     vk::pipeline::TextureCompressionBC() { return false; }
 bool     vk::pipeline::SubgroupPixelRecords() { return false; }
+bool     vk::pipeline::RampsReadOwnRecord() { return false; }
 uint32_t vk::pipeline::ImageCount() { return vk::bindings::kImageCount; }
 bool     vk::pipeline::UniformPixelConstants() { return false; }
 bool     vk::pipeline::HostOrderVertices() { return false; }
 bool     vk::pipeline::VertexTexels() { return false; }
 bool     vk::pipeline::PixelTexels() { return false; }
+bool     vk::pipeline::PixelRecordBlock() { return false; }
 bool     vk::pipeline::FinitePosition() { return false; }
 bool     vk::pipeline::RelaxedPixels() { return false; }
 void     vk::pipeline::ArenaHasShadow(bool) {}
@@ -129,6 +134,7 @@ namespace
         VkQueue queue = VK_NULL_HANDLE;
         uint32_t family = 0;
         bool preciseQueries = false;
+        bool hostQueryReset = false;
         float maxAnisotropy = 1.0f;
         bool nonSeamlessCubes = false;
         uint32_t multiDraw = 0;   // the most draws one vkCmdDrawMulti*EXT may make
@@ -170,10 +176,12 @@ namespace
         vk::device_commands::Route route;
         bool textureCompressionBC = false;
         bool subgroupPixelRecords = false;
+        bool rampsReadOwnRecord = false;
         uint32_t imageCount = vk::bindings::kImageCount;
         bool uniformPixelConstants = false;
         bool vertexTexels = false;
         bool pixelTexels = false;
+        bool pixelRecordBlock = false;
         bool finitePosition = false;
         bool relaxedPixels = false;
         bool arenaShadow = false;
@@ -656,12 +664,16 @@ bool vk::pipeline::CreateDevice(void* physicalDevice, uint32_t family, uint32_t 
         // A layout with an update-after-bind set is held to these limits for
         // every descriptor in it, set 2's included. A stage's resources are
         // what it can reach other than samplers, which that limit leaves out:
-        // set 1's images, set 2's two views of the arena, and for the pixel
-        // stage the one colour target the renderer draws into. Set 1's pool,
-        // samplers and all, counts against what all such pools may hold.
+        // set 1's images, set 2's two views of the arena and its two uniform
+        // blocks (bindings::kPixelConstants, kPixelRecord: counted whether
+        // this device is given them or not, which is decided below), and for
+        // the pixel stage the one colour target the renderer draws into. Set
+        // 1's pool, samplers and all, counts against what all such pools may
+        // hold.
         const uint32_t kTextures = g.imageCount + bindings::kSamplerCount;
         constexpr uint32_t kArenaViews = 2;
-        const uint32_t kStageResources = g.imageCount + kArenaViews + 1;
+        constexpr uint32_t kUniformBlocks = 2;
+        const uint32_t kStageResources = g.imageCount + kArenaViews + kUniformBlocks + 1;
         const char* missing =
             properties.apiVersion < VK_API_VERSION_1_1 ? "Vulkan 1.1"
             : !indexing.descriptorBindingSampledImageUpdateAfterBind ||
@@ -709,7 +721,8 @@ bool vk::pipeline::CreateDevice(void* physicalDevice, uint32_t family, uint32_t 
         // otherwise where the device has the ballot, to compare the two on one.
         constexpr uint32_t kQualcomm = 0x5143, kArm = 0x13B5;
         const char* records = env::Text("MW2_PIXEL_RECORDS");
-        g.subgroupPixelRecords = ballot && (records ? std::strcmp(records, "subgroup") == 0
+        const bool rampsAsked = records && std::strcmp(records, "ramps") == 0;
+        g.subgroupPixelRecords = ballot && (records ? rampsAsked || std::strcmp(records, "subgroup") == 0
                                                     : properties.vendorID != kArm);
         LOGI("vulkan: subgroups of %u, stages 0x%X, operations 0x%X, size control %s: a pixel shader %s",
              subgroup.subgroupSize, subgroup.supportedStages, subgroup.supportedOperations,
@@ -722,6 +735,28 @@ bool vk::pipeline::CreateDevice(void* physicalDevice, uint32_t family, uint32_t 
                  : records ? "reads its own draw record and indexes textures non-uniformly (MW2_PIXEL_RECORDS)"
                            : "reads its own draw record and indexes textures non-uniformly (a Mali:"
                              " MW2_PIXEL_RECORDS=subgroup for the other form)");
+        // Turnip's code for the waterfall hung the chip on a pixel program
+        // that looks a value up in a 1D texture: Advanced Warfare's colour
+        // grade, three fetches of one ramp at coordinates the program worked
+        // out, over the noise of the x-ray view in its hostage breach (AYN
+        // Thor, Adreno 740, Turnip 27.0.0: a hang a hundred frames or so,
+        // and the device lost at the third in two seconds). The same
+        // program reading a record a pixel, the same waterfall without
+        // those three fetches, and the waterfall whole under Qualcomm's own
+        // driver did not in thousands of frames (docs/AW-BRINGUP.md). So
+        // under Turnip such a program is kept out of the waterfall
+        // (shader::PixelRecord::SubgroupButRamps). MW2_PIXEL_RECORDS=subgroup
+        // puts it back, to see the hang, and =ramps is this form on any
+        // device with the ballot.
+        g.rampsReadOwnRecord = g.subgroupPixelRecords &&
+                               (records ? rampsAsked : driver.driverID == VK_DRIVER_ID_MESA_TURNIP);
+        if (g.rampsReadOwnRecord)
+        {
+            LOGI("vulkan: a pixel shader that looks a value up in a 1D texture reads its own draw record (%s)",
+                 records ? "MW2_PIXEL_RECORDS" : "Turnip: MW2_PIXEL_RECORDS=subgroup for the other form there too");
+            NoteFallback(records ? "a draw record a pixel for the pixel shaders with a 1D lookup (MW2_PIXEL_RECORDS)"
+                                 : "a draw record a pixel for the pixel shaders with a 1D lookup (Turnip)");
+        }
         // Without the ballot every pixel fetches each float constant it reads
         // from the arena, where its own record says: there the constants are a
         // uniform block instead (shader::PixelConstants). An Adreno is given
@@ -785,6 +820,30 @@ bool vk::pipeline::CreateDevice(void* physicalDevice, uint32_t family, uint32_t 
             if (g.pixelTexels)
                 LOGI("vulkan: pixel shaders read the arena as texels: the alpha test, and a texel of the record"
                      " for each texture");
+            // The record's texels from a uniform block instead
+            // (bindings::kPixelRecord), where a pixel reads its own record
+            // and its constants are a uniform block already. A texel fetched
+            // is two load/store cycles a pixel on a Mali-G57 by its offline
+            // compiler, and a pixel program fetches two to six of the
+            // record's: on a K56 (Mali-G57 MC1) Advanced Warfare's two
+            // passes over the frame's surface took 8.1 and 4.8 ms a frame
+            // with the fetches and 3.7 and 3.4 with the block. On an Adreno
+            // 650 under Turnip, which has no subgroup ballot in the fragment
+            // stage and so has this form, the same recorded frames took 6.08
+            // ms of GPU a frame for 7.33 in Call of Duty 4's The Bog and
+            // 10.66 for 11.52 in Modern Warfare 3. The default on those two,
+            // measured on one of each; MW2_PIXEL_RECORD_BLOCK=0 is the
+            // fetches again, =1 the block on another chip that has the form
+            // (a Turnip with the ballot reads a record once a subgroup, and
+            // has it only with MW2_PIXEL_RECORDS=pixel).
+            // The rule is record_block::On.
+            g.pixelRecordBlock =
+                record_block::On(g.pixelTexels && g.uniformPixelConstants && !g.subgroupPixelRecords,
+                                 record_block::Asked(), physicalProperties.vendorID, turnip);
+            if (g.pixelRecordBlock)
+                LOGI("vulkan: pixel shaders read their record's texels from a uniform block, bound at a draw's"
+                     " record where the draw's pixel shader would read another from it (MW2_PIXEL_RECORD_BLOCK=0"
+                     " is a fetch a pixel again)");
         }
         enabled.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
         indexing = VkPhysicalDeviceDescriptorIndexingFeatures{
@@ -928,6 +987,35 @@ bool vk::pipeline::CreateDevice(void* physicalDevice, uint32_t family, uint32_t 
     {
         multiDraw.pNext = chain;
         chain = &multiDraw;
+    }
+    // The title's occlusion brackets reset their queries from the host as each
+    // opens (renderer_frame.cpp, BeginOcclusionQuery): a reset recorded in the
+    // command buffer has to be outside a rendering instance, which ended the
+    // instance at every bracket's start and end. The device is made with the
+    // extension only where the renderer will use it (on a Mali, or where
+    // MW2_HOST_QUERY_RESET=1 asks), so any other device is made as before.
+    VkPhysicalDeviceHostQueryResetFeatures hostReset{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES };
+    g.hostQueryReset = false;
+    if (occlusion_reset::Wanted(env::Text("MW2_HOST_QUERY_RESET") != nullptr, env::Flag("MW2_HOST_QUERY_RESET"),
+                                physicalProperties.vendorID) &&
+        DeviceHasExtension(physical, VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME))
+    {
+        VkPhysicalDeviceFeatures2 query{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+        query.pNext = &hostReset;
+        vkGetPhysicalDeviceFeatures2(physical, &query);
+        if (hostReset.hostQueryReset)
+        {
+            extensions.push_back(VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME);
+            g.hostQueryReset = true;
+        }
+    }
+    hostReset = VkPhysicalDeviceHostQueryResetFeatures{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES };
+    hostReset.hostQueryReset = VK_TRUE;
+    if (g.hostQueryReset)
+    {
+        hostReset.pNext = chain;
+        chain = &hostReset;
     }
     // Asked for only by MW2_SHADER_STATS=1: capturing statistics makes the
     // driver keep what it would otherwise drop, so a normal run neither
@@ -1120,7 +1208,7 @@ namespace
         textureBindingFlags.bindingCount = 2;
         textureBindingFlags.pBindingFlags = textureFlags;
 
-        VkDescriptorSetLayoutBinding memory[5]{};
+        VkDescriptorSetLayoutBinding memory[6]{};
         for (uint32_t i = 0; i < 2; i++)
         {
             memory[i].binding = i ? bindings::kArenaFloats : bindings::kArenaBinding;
@@ -1140,6 +1228,14 @@ namespace
         // The uniform block is there or not, and the two texel views after
         // it, for the stages that read them.
         uint32_t memoryBindings = g.uniformPixelConstants ? 3 : 2;
+        if (g.pixelRecordBlock)
+        {
+            memory[memoryBindings].binding = bindings::kPixelRecord;
+            memory[memoryBindings].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+            memory[memoryBindings].descriptorCount = 1;
+            memory[memoryBindings].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+            memoryBindings++;
+        }
         for (uint32_t binding : { bindings::kArenaTexels, bindings::kArenaTexelWords })
         {
             if (!g.vertexTexels && !g.pixelTexels) break;
@@ -1925,6 +2021,7 @@ void*    vk::pipeline::PhysicalDevice() { return g.physical; }
 void*    vk::pipeline::Queue() { return g.queue; }
 uint32_t vk::pipeline::QueueFamily() { return g.family; }
 bool     vk::pipeline::PreciseOcclusionQueries() { return g.preciseQueries; }
+bool     vk::pipeline::HostQueryReset() { return g.hostQueryReset; }
 float    vk::pipeline::MaxAnisotropy() { return g.maxAnisotropy; }
 bool     vk::pipeline::NonSeamlessCubes() { return g.nonSeamlessCubes; }
 uint32_t vk::pipeline::MultiDraw() { return g.multiDraw; }
@@ -1950,6 +2047,7 @@ vk::device_commands::Function vk::pipeline::DeviceCommand(void* device, device_c
 uint32_t vk::pipeline::ApiVersion() { return g.route.Effective(); }
 bool     vk::pipeline::TextureCompressionBC() { return g.textureCompressionBC; }
 bool     vk::pipeline::SubgroupPixelRecords() { return g.subgroupPixelRecords; }
+bool     vk::pipeline::RampsReadOwnRecord() { return g.rampsReadOwnRecord; }
 uint32_t vk::pipeline::ImageCount() { return g.imageCount; }
 bool     vk::pipeline::UniformPixelConstants() { return g.uniformPixelConstants; }
 bool     vk::pipeline::HostOrderVertices()
@@ -1960,6 +2058,7 @@ bool     vk::pipeline::HostOrderVertices()
 void     vk::pipeline::ArenaHasShadow(bool has) { g.arenaShadow = has; }
 bool     vk::pipeline::VertexTexels() { return g.vertexTexels; }
 bool     vk::pipeline::PixelTexels() { return g.pixelTexels; }
+bool     vk::pipeline::PixelRecordBlock() { return g.pixelRecordBlock; }
 bool     vk::pipeline::FinitePosition() { return g.finitePosition; }
 bool     vk::pipeline::RelaxedPixels() { return g.relaxedPixels; }
 bool     vk::pipeline::MirrorClampToEdge() { return g.mirrorClamp; }

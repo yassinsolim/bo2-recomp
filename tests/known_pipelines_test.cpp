@@ -3,6 +3,7 @@
 // programs a loader hands over go to the renderer's shader workers (the ones the list does not name do: another
 // level of the title has thousands), and what the lists the app carries hold.
 #include "known_pipelines.h"
+#include "pipeline_key.h"
 
 #include <cstdio>
 #include <iterator>
@@ -34,38 +35,81 @@ namespace
         return found;
     }
 
-    // The lists as the app is built with them, a title each.
+    // The lists as the app is built with them, a title each, and the stamp each says it is of. The name is undefined
+    // after each: a list without a stamp of its own (written before the stamps, or a merge that lost the line) then
+    // does not compile here, where it would otherwise pass as of the stamp of the list included before it.
     constexpr Pipeline kBlackOps[] = {
 #include "known_bo1.inc"
         {},
     };
+    constexpr uint32_t kBlackOpsStamp = KNOWN_LIST_STAMP;
+#undef KNOWN_LIST_STAMP
     constexpr Pipeline kBlackOpsMultiplayer[] = {
 #include "known_bo1mp.inc"
         {},
     };
+    constexpr uint32_t kBlackOpsMultiplayerStamp = KNOWN_LIST_STAMP;
+#undef KNOWN_LIST_STAMP
     constexpr Pipeline kCallOfDuty4Multiplayer[] = {
 #include "known_cod4mp.inc"
         {},
     };
+    constexpr uint32_t kCallOfDuty4MultiplayerStamp = KNOWN_LIST_STAMP;
+#undef KNOWN_LIST_STAMP
     constexpr Pipeline kCallOfDuty4[] = {
 #include "known_cod4.inc"
         {},
     };
+    constexpr uint32_t kCallOfDuty4Stamp = KNOWN_LIST_STAMP;
+#undef KNOWN_LIST_STAMP
     constexpr Pipeline kModernWarfare3Multiplayer[] = {
 #include "known_mw3mp.inc"
         {},
     };
+    constexpr uint32_t kModernWarfare3MultiplayerStamp = KNOWN_LIST_STAMP;
+#undef KNOWN_LIST_STAMP
     constexpr Pipeline kModernWarfare3[] = {
 #include "known_mw3.inc"
         {},
     };
+    constexpr uint32_t kModernWarfare3Stamp = KNOWN_LIST_STAMP;
+#undef KNOWN_LIST_STAMP
     constexpr Pipeline kAdvancedWarfare[] = {
 #include "known_aw.inc"
         {},
     };
+    constexpr uint32_t kAdvancedWarfareStamp = KNOWN_LIST_STAMP;
+#undef KNOWN_LIST_STAMP
     constexpr Pipeline kBlackOps3Zombies[] = {
 #include "known_bo3zm.inc"
         {},
+    };
+    constexpr uint32_t kBlackOps3ZombiesStamp = KNOWN_LIST_STAMP;
+#undef KNOWN_LIST_STAMP
+    constexpr Pipeline kGhostsCampaign[] = {
+#include "known_ghosts.inc"
+        {},
+    };
+    constexpr uint32_t kGhostsCampaignStamp = KNOWN_LIST_STAMP;
+#undef KNOWN_LIST_STAMP
+
+    // The pipeline key each list says it is of: its KNOWN_LIST_STAMP as the include above set it (the renderer's, in
+    // pipeline_key.h, is what a build that carries a list compares it with).
+    struct Stamped
+    {
+        const char* title;
+        uint32_t stamp;
+    };
+    const Stamped kStamped[] = {
+        { "Black Ops", kBlackOpsStamp },
+        { "Black Ops' multiplayer", kBlackOpsMultiplayerStamp },
+        { "Call of Duty 4", kCallOfDuty4Stamp },
+        { "Call of Duty 4's multiplayer", kCallOfDuty4MultiplayerStamp },
+        { "Modern Warfare 3", kModernWarfare3Stamp },
+        { "Modern Warfare 3's multiplayer", kModernWarfare3MultiplayerStamp },
+        { "Advanced Warfare", kAdvancedWarfareStamp },
+        { "Black Ops III's zombies", kBlackOps3ZombiesStamp },
+        { "Ghosts' campaign", kGhostsCampaignStamp },
     };
 
     // Every list the app carries, a title each, without the array's end.
@@ -84,6 +128,7 @@ namespace
         { "Modern Warfare 3's multiplayer", Listed(kModernWarfare3Multiplayer) },
         { "Advanced Warfare", Listed(kAdvancedWarfare) },
         { "Black Ops III's zombies", Listed(kBlackOps3Zombies) },
+        { "Ghosts' campaign", Listed(kGhostsCampaign) },
     };
 
     // A list as the app may carry it: no pipeline twice, none without a program, one colour target's mask, a
@@ -324,6 +369,35 @@ int main()
         }
     }
 
+    // The pipeline key. Its stamp is what pipeline_key.h says it is (the number tools/known_pipelines.py reads) and
+    // is the layout and the revision the header computes, so that a key whose fields changed fails here with the
+    // number to write; and every list the app carries is of that stamp, so that a list that was not made again for
+    // the new key fails here too, which the build of a title that carries one does as well (known_pipelines.cpp).
+    {
+        using vk::renderer::detail::kKeyRevision;
+        using vk::renderer::detail::kKeyStamp;
+        using vk::renderer::detail::KeyStampNow;
+        using vk::renderer::detail::KeyStampOf;
+        char said[512];
+        std::snprintf(said, sizeof said,
+                      "pipeline_key.h says the pipeline key's stamp is 0x%08X, and its layout and revision %u hash to 0x%08X: "
+                      "write 0x%08X as kKeyStamp, then make the lists of known pipelines again (tools/known_pipelines.py) "
+                      "from runs of the new renderer, or where the change leaves a list's rows right, give the list that stamp",
+                      unsigned(kKeyStamp), unsigned(kKeyRevision), unsigned(KeyStampNow()), unsigned(KeyStampNow()));
+        Check(kKeyStamp == KeyStampNow(), said);
+        Check(KeyStampOf(0x007B820D, 1) != KeyStampOf(0x007B820D, 2) && KeyStampOf(0x007B820D, 1) != KeyStampOf(0x007B820E, 1),
+              "the stamp is of the layout and of the revision both");
+        for (const auto& [title, stamp] : kStamped)
+        {
+            std::snprintf(said, sizeof said,
+                          "%s: its list is of pipeline key stamp 0x%08X and the renderer's is 0x%08X: make the list again "
+                          "from runs of this renderer (tools/known_pipelines.py), or where the key's change leaves its rows "
+                          "right, give it the stamp",
+                          title, unsigned(stamp), unsigned(kKeyStamp));
+            Check(stamp == kKeyStamp, said);
+        }
+    }
+
     for (const auto& [title, theList] : kCarried) CheckList(title, theList);
 
     // The sun's shadows' own pipelines: The Bog's on the Flip 2 and Black Tuesday's on the Thor, which the K56's runs
@@ -344,7 +418,8 @@ int main()
         using vk::known::Title;
         using vk::known::TitleDefault;
         const Title withList[] = { Title::BlackOps,      Title::BlackOpsMultiplayer,       Title::CallOfDuty4,     Title::CallOfDuty4Multiplayer,
-                                   Title::ModernWarfare3, Title::ModernWarfare3Multiplayer, Title::AdvancedWarfare, Title::BlackOps3Zombies };
+                                   Title::ModernWarfare3, Title::ModernWarfare3Multiplayer, Title::AdvancedWarfare, Title::BlackOps3Zombies,
+                                   Title::GhostsCampaign };
         for (const Title title : withList)
         {
             Check(TitleDefault(title), "a title the app has a list for: its list is on by default");

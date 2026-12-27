@@ -3,6 +3,7 @@
 #include "background_start.h"
 #include "copy_lock.h"
 #include "lookup.h"
+#include "social_client.h"
 #include "transport.h"
 #include "../console.h"
 #include "../diagnostics.h"
@@ -73,9 +74,12 @@ namespace
     online::LiveOnce g_live;                          // what Live() said when the title started
     std::atomic<bool> g_withoutService{ false };      // the title started without the relay server it was waiting for
     // The most the title waits for the first try of the relay server's start once
-    // its name has been found: server.cpp's Welcome within 5 s, its playlists
-    // within 5 s, and a second of margin.
-    constexpr auto kHandshakeWorst = std::chrono::seconds(11);
+    // its name has been found: server.cpp's Welcome within 5 s at the address the
+    // system's resolver gave and within 2 s at the relay's last known one, its
+    // playlists within 5 s, and a second of margin. A try that asks the public
+    // resolvers too (MW2_SERVER_PUBLIC_DNS) can outlast it, and goes on beside
+    // the title.
+    constexpr auto kHandshakeWorst = std::chrono::seconds(13);
     bool LiveNow();                                   // below, with Live()
 
     // What publishing and stopping take turns at: a service that came up as
@@ -287,6 +291,9 @@ const online::StartInputs& online::Inputs()
         if (const char* value = env::Text("MW2_SERVER")) in.server = value;
         if (const char* value = env::Text("MW2_SERVER_PASSWORD")) in.password = value;
         if (const char* value = diag::Text("MW2_DEBUG_DNS")) in.dns = value;
+        if (const char* value = env::Text("MW2_SERVER_KNOWN")) in.serverKnown = value;
+        in.publicDns = env::Flag("MW2_SERVER_PUBLIC_DNS");
+        if (const char* value = diag::Text("MW2_DEBUG_PUBLIC_DNS")) in.publicResolvers = value;
         if (const char* value = env::Text("MW2_NAME")) in.name = value;
         if (const char* value = env::Text("MW2_LAN_JOIN")) in.lanJoin = value;
         in.lanAccept = env::Flag("MW2_LAN_ACCEPT");
@@ -415,6 +422,12 @@ uint32_t online::TitleId() { return T_TITLE_ID; }
 
 uint32_t online::NetworkVersion() { return (uint32_t(version::Network()) << 16) | T_PROTOCOL_LOW; }
 
+online::social::Client& online::social::Get()
+{
+    static Client client(TitleId(), NetworkVersion());
+    return client;
+}
+
 bool online::Trace()
 {
     static const bool trace = env::Flag("MW2_TRACE_NET");
@@ -472,6 +485,9 @@ void online::Frame()
     if (!service) return;
     kernel::FinishSearches();
     kernel::AnswerQos();
+    // Where this player's friends see him: asked once a second or so.
+    if (static uint32_t frames = 0; ++frames % 64 == 0 && social::Get().On())
+        social::Get().SetPlaying(kernel::Playing(), kernel::LevelAsked());
     if (Trace())
     {
         // That the title's main thread still runs, as when the app is behind

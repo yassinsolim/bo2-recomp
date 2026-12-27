@@ -34,10 +34,39 @@ object ReleaseNotes {
     /** The line the release workflow writes for the app itself to read. */
     private val versionCode = Regex("^\\s*APK versionCode:\\s*\\d+\\s*$")
 
+    /**
+     * The line the notes may carry for the app to read as well: where the
+     * project's relay (Prefs.DEFAULT_RELAY_ADDRESS) is, `Relay address:
+     * 129.146.70.100` (CROSSPLAY.md, the release policy).
+     */
+    private val relayAddressLine = Regex("^\\s*Relay address:\\s*(\\d{1,3}(?:\\.\\d{1,3}){3})\\s*$")
+
+    /**
+     * The address the notes give the project's relay: four numbers of 0 to
+     * 255 that name one host other than this phone (not 0.x.x.x, a loopback
+     * 127.x.x.x, multicast, or the reserved and broadcast 240 and up), or null
+     * when they give none. The runtime tries it when the address the player's
+     * network gives does not answer (MW2_SERVER_KNOWN, NetworkSwitches), and
+     * holds it to one host as well (online::Unicast, which keeps a loopback for
+     * the online tests' relays).
+     */
+    fun relayAddress(body: String): String? = body.lineSequence()
+        .mapNotNull { relayAddressLine.matchEntire(it)?.groupValues?.get(1) }
+        .firstOrNull { address -> relayCanBeAt(address.split('.').map { it.toInt() }) }
+
+    /**
+     * Whether the four numbers of an IPv4 address name one host the project's
+     * relay can be at for every player: not this phone itself (127.x.x.x),
+     * which another app on it could answer from.
+     */
+    private fun relayCanBeAt(octets: List<Int>): Boolean =
+        octets.size == 4 && octets.all { it in 0..255 } && octets[0] != 0 && octets[0] != 127 && octets[0] < 224
+
     fun read(body: String): List<Line> {
         var text = body.replace("\r\n", "\n").replace('\r', '\n')
         if (text.length > LONGEST) text = text.take(LONGEST).substringBeforeLast('\n') + "\n\u2026"
-        val source = text.split('\n').filterNot { versionCode.matches(it) || rule.matches(it) }
+        val source = text.split('\n')
+            .filterNot { versionCode.matches(it) || relayAddressLine.matches(it) || rule.matches(it) }
         val lines = ArrayList<Line>()
         for ((index, raw) in source.withIndex()) {
             val line = raw.trimEnd()

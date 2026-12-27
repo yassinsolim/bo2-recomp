@@ -2,7 +2,9 @@
 // textures, the fixed-function state, and the command itself.
 #include "renderer_state.h"
 #include "bind_state.h"
+#include "stand_in_constants.h"
 #include "miss_budget.h"
+#include "record_block.h"
 #include "vertex_window.h"
 #include "../../diagnostics.h"
 #include "texture_cache.h"
@@ -244,6 +246,24 @@ namespace vk::renderer::detail
                 // And so is whether it is the depth's copy or the colour's
                 // (ResolveKey), and the copy's volume.
                 const bool linearise = !volume && !newest->depth && fetch.Linearises() && newest->gammaView;
+                // A depth's copy fetched as 8_8_8_8 is read for the bytes the
+                // console's texture has there, depth << 8 | stencil: the
+                // stencil in blue, which the copy's colour image holds once a
+                // resolve after this fetch has filled it (stencil_copy.h,
+                // CopyStencilOut). Until one has in this frame, the depth's
+                // view as before.
+                const bool bytes = vk::stencilcopy::ReadsBytes(newest->depth, fetch.Format());
+                if (bytes)
+                {
+                    uint64_t& last =
+                        g.stencilFetched.try_emplace(fetch.BaseAddress(), vk::stencilcopy::kNever).first->second;
+                    if (last == vk::stencilcopy::kNever)
+                        LOGI("renderer: the depth copy at %08X is fetched as 8_8_8_8; its resolves copy the"
+                             " stencil out as well while it is", fetch.BaseAddress());
+                    last = g.frames;
+                }
+                const bool stencil = bytes && newest->stencilView &&
+                                     vk::stencilcopy::Reads(g.frames, newest->stencilFrame);
                 // Read back through the console's curve: sampled as stored,
                 // the plain view, which is the entry a fetch that asks for
                 // nothing has too, where the pixel program undoes the curve
@@ -255,11 +275,13 @@ namespace vk::renderer::detail
                 const uint64_t key = ResolveKey(fetch.BaseAddress(), newest->depth) |
                                      (uint64_t(ring->newest + 1) << 32) |
                                      (uint64_t(linearise && !undone ? 1 : 0) << 34) |
-                                     (uint64_t(volume ? 1 : 0) << 35);
+                                     (uint64_t(volume ? 1 : 0) << 35) |
+                                     (uint64_t(stencil ? 1 : 0) << 36);
                 ids[slot] = volume
                     ? vk::textures::Adopt(key, newest->volumeView, fetch, fetch.Width() * newest->scale,
                                           fetch.Height() * newest->scale, newest->volumeDepth)
-                    : vk::textures::Adopt(key, linearise && !undone ? newest->gammaView : newest->view, fetch,
+                    : vk::textures::Adopt(key, stencil ? newest->stencilView
+                                               : linearise && !undone ? newest->gammaView : newest->view, fetch,
                                           newest->width * newest->scale, newest->height * newest->scale);
                 if (ids[slot])
                 {
@@ -398,9 +420,10 @@ namespace vk::renderer::detail
         // first entry for one without.
         uint32_t count = 0, firstIndex = 0, table = 0;
         // Set 2 and where in the slot's share the pixel constants are
-        // (bindings::kPixelConstants).
+        // (bindings::kPixelConstants) and, after them, the record
+        // (bindings::kPixelRecord).
         VkDescriptorSet memorySet = VK_NULL_HANDLE;
-        uint32_t pixelConstants = 0;
+        uint32_t pixelConstants[2]{};
         bool joins = false;
 
         static void SendBias(VkCommandBuffer command, const float* bias)
@@ -500,7 +523,8 @@ namespace vk::renderer::detail
             if (set & kPixelConstants)
                 vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                         static_cast<VkPipelineLayout>(vk::pipeline::Layout()),
-                                        bindings::kArenaSet, 1, &memorySet, 1, &pixelConstants);
+                                        bindings::kArenaSet, 1, &memorySet,
+                                        vk::pipeline::PixelRecordBlock() ? 2 : 1, pixelConstants);
             // A hardware draw begins here. On a Mali it is not made without
             // the tests sent since the draw before it (bind_state.h, "Every
             // hardware draw"): where this draw sent none they go again, as
@@ -670,7 +694,9 @@ namespace vk::renderer::detail
                              const shader::Translation& pixel)
     {
         // A scene as wide as the frame (a title with no scene of its own) shares the frame's surfaces' pitch: its draws use depth.
-        if (pitch != g.maliFramePitch || (g.scene.on && pitch == g.scene.pitch) || samples || pixel.writesDepth) return false;
+        if (pitch != g.maliFramePitch || (g.scene.on && !g.scene.sharesFrame && pitch == g.scene.pitch) || samples ||
+            pixel.writesDepth)
+            return false;
         const gpu::DepthControl depth{ r[gpu::RB_DEPTHCONTROL] };
         // The format also determines the units of depth bias, even with
         // depth testing off: don't remove it from a draw that asks for bias.
@@ -1324,9 +1350,10 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
     // A surface of the scene's is drawn in this frame's part of it
     // (renderer_scene.cpp), its depth with it: single-sampled ones that a
     // resolve can stretch out of, at the title's own size.
-    const bool ofScene = g.scene.on && usePitch == g.scene.pitch && passScale == 1 &&
-                         colourTarget->samples == VK_SAMPLE_COUNT_1_BIT && colourTarget->stretches &&
-                         depthTarget->stretches;
+    const bool ofScene = g.scene.on && scene_share::OfScene(usePitch, useSamples, g.scene.pitch, g.scene.sharesFrame) &&
+                         passScale == 1 && colourTarget->samples == VK_SAMPLE_COUNT_1_BIT &&
+                         colourTarget->stretches && depthTarget->stretches;
+    if (ofScene) g.scene.seen = true;
     colourTarget->drawnWidth = depthTarget->drawnWidth = ofScene ? g.scene.drawnWidth : 0;
     colourTarget->drawnHeight = depthTarget->drawnHeight = ofScene ? g.scene.drawnHeight : 0;
     const VkImageView passDepth = colourOnly ? VK_NULL_HANDLE : depthTarget->view;
@@ -1630,19 +1657,23 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
     if (AsyncPipelines() && !noColour && !(vertex->library && pixel->library))
     {
         const bool object = call.indexed && depthState.ZEnable();
-        uint64_t drawnId = 0;
+        uint64_t drawnId = 0, drawnState = 0;
+        const uint32_t indexBytes = call.indexCount * (call.index32 ? 4 : 2);
         if (object)
         {
             // An object is its indices and, where one index buffer draws
-            // several from different first vertices, its offset.
-            const uint64_t words[] = {
-                (uint64_t(call.indexAddress) | uint64_t(call.indexCount) << 32) ^
-                    uint64_t(uint32_t(indexOffset)) * 0x9E3779B97F4A7C15ull,
+            // several from different first vertices, its offset; its output
+            // state and that offset are also kept apart from the indices
+            // (stand_in::Merged).
+            const uint64_t state[] = {
+                uint64_t(uint32_t(indexOffset)) | uint64_t(call.index32) << 32,
                 uint64_t(key.colourFormat) | uint64_t(key.depthFormat) << 32,
                 uint64_t(key.blendControl) | uint64_t(key.colourMask) << 32 | uint64_t(key.topology) << 36 |
                     uint64_t(key.samples) << 48,
                 uint64_t(key.depthControl) | uint64_t(key.modeCntl) << 32 };
-            for (const uint64_t word : words) drawnId = (drawnId ^ word) * 0x9E3779B97F4A7C15ull;
+            for (const uint64_t word : state) drawnState = (drawnState ^ word) * 0x9E3779B97F4A7C15ull;
+            drawnId = (drawnState ^ (uint64_t(call.indexAddress) | uint64_t(call.indexCount) << 32)) *
+                      0x9E3779B97F4A7C15ull;
         }
         if (g.missShare)
         {
@@ -1677,11 +1708,25 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
             }
             // Only now is the frame before looked into: a draw with a
             // stand-in does not wait for its own pipeline, any other may.
-            const State::Drawn* const before = object ? DrawnBefore(drawnId) : nullptr;
+            const State::Drawn* before = object ? DrawnBefore(drawnId) : nullptr;
+            // The title draws the world's surfaces in view that share a
+            // material as one, over the run of indices they lie in: as the
+            // view moves the run is another, and the object is in the frame
+            // before under other indices. Not of what is blended: sprites and
+            // marks take new places in one buffer every frame (MayMerge).
+            if (object && !before &&
+                stand_in::MayMerge(depthState.ZWrite(), !gpu::BlendControl{ key.blendControl }.IsPassThrough()))
+                before = stand_in::Merged(g.drawn[g.drawnNow ^ 1].draws, drawnState, call.indexAddress, indexBytes);
             const bool onScreen = before && (before->vertex != vertex || before->pixel != pixel);
+            // A draw whose constants are in neither the arena nor the kept
+            // windows (the store was full) is not stood in for: it takes the
+            // path of an object with no earlier draw, never another's constants.
+            const bool lost = onScreen && StandIns() && !stand_in::Alive(*before, g.slotBegins, kFrameSlots);
+            g.standInsGone += lost;
             const char* const noStandIn =
                 !onScreen     ? ""
                 : !StandIns() ? "MW2_STAND_IN=0"
+                : lost        ? "its constants were not kept"
                               : NoStandIn(before->vertex->translation, before->pixel->translation,
                                           vertex->translation, pixel->translation);
             const bool standIn = !noStandIn;
@@ -1736,22 +1781,30 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
                     Stopwatch watch(g.constantsNanoseconds);
                     constants = WriteConstants(r, vertex->translation, pixel->translation, lowestVertex,
                                                highestVertex, rectangles);
-                    // Its own frame's slot is not begun again yet: copied from
-                    // there into this one's, and from this copy the next frame.
-                    // The pixel constants' whole window, as a uniform block
-                    // reads it: a slot's share ends 4 KB short of its memory
-                    // (renderer.cpp).
-                    if (constants.ok && before->slotBegin + kFrameSlots > g.slotBegins)
+                    // Its own frame's constants: where its slot's arena still
+                    // holds them, or the copy kept when that slot was begun
+                    // again (stand_in_constants.h), copied into this frame's
+                    // arena, and from this copy the next frame. The pixel
+                    // constants' whole window, as a uniform block reads it: a
+                    // slot's share ends 4 KB short of its memory (renderer.cpp).
+                    if (constants.ok)
                     {
-                        const auto copy = [](uint32_t from, uint32_t bytes) {
+                        const std::vector<uint8_t>& kept = g.drawn[g.drawnNow ^ 1].kept;
+                        g.standInsKept += before->held;
+                        if (before->held && stand_in::Milestone(g.standInsKept))
+                            LOGI("renderer: %llu stand-ins drawn with constants kept past their slot (frame %llu), which"
+                                 " the rule before drew with those of another draw",
+                                 (unsigned long long)g.standInsKept, (unsigned long long)g.frames);
+                        const auto copy = [&](uint32_t from, uint32_t bytes) {
                             const uint32_t at = Allocate(bytes, kArenaConstants);
-                            if (at != UINT32_MAX) std::memcpy(ArenaAt(at), g.arenaMapped + from, bytes);
+                            if (at != UINT32_MAX)
+                                std::memcpy(ArenaAt(at), stand_in::From(*before, from, kept, g.arenaMapped), bytes);
                             return at;
                         };
-                        if (pixel->translation.constantsRead || pixel->translation.addressedConstants)
+                        if (before->pixelConstants)
                             constants.pixelFloats = copy(before->pixelFloats, bindings::kFloatConstants * 16);
-                        constants.booleans = copy(before->booleans, 8 * 4);
-                        constants.loops = copy(before->loops, 32 * 4);
+                        constants.booleans = copy(before->booleans, stand_in::kBooleanBytes);
+                        constants.loops = copy(before->loops, stand_in::kLoopBytes);
                         constants.ok = constants.pixelFloats != UINT32_MAX && constants.booleans != UINT32_MAX &&
                                        constants.loops != UINT32_MAX;
                     }
@@ -1776,7 +1829,9 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
                 now.fetches.resize(std::max<size_t>(now.fetches.size() * 2, 1 << 16));
             now.draws.push_back({ drawnId, vertex, pixel, built, g.slotBegins, g.arenaBase + constants.pixelFloats,
                                   g.arenaBase + constants.booleans, g.arenaBase + constants.loops, sampled,
-                                  now.fetchWords });
+                                  now.fetchWords,
+                                  pixel->translation.constantsRead || pixel->translation.addressedConstants,
+                                  false, drawnState, call.indexAddress, indexBytes });
             for (uint32_t bits = sampled; bits; bits &= bits - 1, now.fetchWords += 6)
                 std::memcpy(now.fetches.data() + now.fetchWords, &fetches[std::countr_zero(bits) * 6], 6 * 4);
         }
@@ -2156,13 +2211,32 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
     // again, at this draw's, when a shader that reads any is given others
     // than the last. That ends the run of draws before it; on S.S.D.D. one
     // draw in thirty that would have joined does not.
-    if (vk::pipeline::UniformPixelConstants() && bound.pixelConstants != constants.pixelFloats &&
-        (pixel->translation.constantsRead || pixel->translation.addressedConstants))
+    // Where the record's texels are a uniform block too
+    // (bindings::kPixelRecord) the set is bound again, at this draw's
+    // record, when a texel the pixel shader reads is another in it than in
+    // the record the block is at: other textures, another alpha test. A
+    // record that differs in what the vertex shader reads alone -- where
+    // its constants are, as for every model drawn with one material --
+    // leaves the block where it is, and the draw joins the run before it.
+    bool forRecordAlone = false;
+    if (vk::pipeline::UniformPixelConstants())
     {
-        op.set |= DrawOp::kPixelConstants;
-        op.memorySet = g.slots[g.slot].memorySet;
-        op.pixelConstants = constants.pixelFloats;
-        bound.pixelConstants = constants.pixelFloats;
+        const bool constantsMoved = bound.pixelConstants != constants.pixelFloats &&
+            (pixel->translation.constantsRead || pixel->translation.addressedConstants);
+        const record_block::Decision block =
+            record_block::For(vk::pipeline::PixelRecordBlock(), constantsMoved, pixel->translation.recordTexels,
+                              bound.pixelRecord, bound.recordAt * 4, values, recordWords);
+        if (block.bind)
+        {
+            op.set |= DrawOp::kPixelConstants;
+            op.memorySet = g.slots[g.slot].memorySet;
+            if (constantsMoved) bound.pixelConstants = constants.pixelFloats;
+            op.pixelConstants[0] = bound.pixelConstants != UINT32_MAX ? bound.pixelConstants : 0;
+            if (vk::pipeline::PixelRecordBlock()) op.pixelConstants[1] = bound.pixelRecord.at;
+            forRecordAlone = block.forRecordAlone;
+        }
+        else if (block.shared)
+            g.recordBlockShared++;
     }
 
     if (call.indexed || rectangles || place.indexed)
@@ -2189,6 +2263,15 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         // a gap, and a new command buffer has every state to set.
         op.joins = MergingDraws() && !(op.set & ~uint32_t(DrawOp::kIndexed)) &&
                    bound.runEnd == op.firstIndex && bound.runTable == op.table;
+        // The draws the record's block began a hardware draw for, and those
+        // of them that would have gone into the one before, for the report.
+        if (forRecordAlone)
+        {
+            g.recordBlockBinds++;
+            if (MergingDraws() && !(op.set & ~uint32_t(DrawOp::kIndexed | DrawOp::kPixelConstants)) &&
+                bound.runEnd == op.firstIndex && bound.runTable == op.table)
+                g.recordBlockCuts++;
+        }
         // MW2_DEBUG_CUT_RUNS: every nth of them begins a hardware draw of its
         // own all the same, sent nothing.
         if (static uint32_t joined = 0; op.joins && CutRuns() && ++joined % CutRuns() == 0) op.joins = false;

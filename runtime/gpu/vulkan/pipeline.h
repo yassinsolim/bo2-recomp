@@ -101,6 +101,10 @@ namespace vk::pipeline
     // Whether an occlusion query may be asked for an exact sample count rather
     // than only "some passed".
     bool     PreciseOcclusionQueries();
+    // Whether a query pool may be reset from the host (VK_EXT_host_query_reset,
+    // enabled with the device): the title's occlusion brackets then need no
+    // rendering instance of their own to be reset in (renderer_frame.cpp).
+    bool     HostQueryReset();
     // The most a sampler may filter anisotropically; 1 when the device cannot.
     float    MaxAnisotropy();
     // Whether a sampler may filter a cube's faces apart, as Direct3D 9 does.
@@ -127,6 +131,13 @@ namespace vk::pipeline
     // fragment stage and is not a Mali, or as MW2_PIXEL_RECORDS says. Without
     // it each pixel reads its own.
     bool     SubgroupPixelRecords();
+    // Whether, with that, a pixel program that looks a value up in a 1D
+    // texture reads its own record all the same
+    // (shader::PixelRecord::SubgroupButRamps): under Turnip, whose code for
+    // the other form hung an Adreno 740 on one. MW2_PIXEL_RECORDS=subgroup
+    // asks for that form whatever the program, and =ramps for this one on
+    // any device.
+    bool     RampsReadOwnRecord();
     // The length of set 1's image array: bindings::kImageCount, or
     // bindings::kSmallerImageCount where the app's self-test found the
     // driver draws textures only out of a smaller set (MW2_DRIVER_FORM).
@@ -158,6 +169,11 @@ namespace vk::pipeline
     // Adreno under Turnip, and as MW2_PIXEL_TEXELS says where the device
     // has such views.
     bool     PixelTexels();
+    // Whether the pixel shaders read their record's texels from a uniform
+    // block bound at a draw's record (bindings::kPixelRecord): the default on a
+    // Mali and under Turnip, and as MW2_PIXEL_RECORD_BLOCK says; only with the
+    // uniform pixel constants, the pixel texels and a record a pixel.
+    bool     PixelRecordBlock();
     // Whether vertex shaders turn a position with a NaN in it into one far
     // outside the clip volume (shader::Translate's finitePosition): by
     // default on a Mali (vendor 0x13B5), whose compiler at r32p1 aborts on

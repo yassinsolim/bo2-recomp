@@ -92,6 +92,7 @@ namespace online
         uint64_t id = 0;
         std::string name;
         bool withYou = false;          // already in this player's party or game
+        bool known = false;            // a friend of the player's, not just someone here
         std::string elsewhere;         // why they cannot join: "On another release"; empty if they can
         std::vector<uint8_t> avatar;   // RGBA, avatarSide pixels square; may be empty
         uint32_t avatarSide = 0;
@@ -102,6 +103,16 @@ namespace online
         std::vector<Friend> playing;   // by name
         int online = 0, offline = 0;   // the other friends, not running it
         bool strangers = false;        // not friends of an account: whoever the service hears, with no others to count
+    };
+
+    // The search for the lobby whose code the player typed (Service::JoinCode).
+    enum class CodeSearch : uint8_t
+    {
+        Idle,
+        Looking,
+        Found,          // the title is being taken there
+        NotFound,       // nobody here has it, or is in a lobby
+        OtherRelease,   // its host runs another release of this game's build
     };
 
     class Service
@@ -168,6 +179,15 @@ namespace online
         // needed): system-link sessions through the `connect` line, Live ones
         // through the invitation path. False when no such peer is heard.
         virtual bool JoinPeer(uint64_t id) { (void)id; return false; }
+
+        // Optional: a private lobby by its code (lobby_code.h). The code others
+        // join this player's party or lobby by, made when first asked for and
+        // again with `renew`; it stands for whatever the player hosts at the
+        // time. Empty from a service that has none.
+        virtual std::string LobbyCode(bool renew) { (void)renew; return {}; }
+        // Looks for the lobby with this code. False when it is no code.
+        virtual bool JoinCode(const std::string& typed) { (void)typed; return false; }
+        virtual CodeSearch CodeState() { return CodeSearch::Idle; }
 
         // Optional: who can be invited, for the friends screen (friends.h):
         // an account's friends, or the players heard where there is no
@@ -261,12 +281,16 @@ namespace online
     // Before the title's own code runs: waits for a start that is still going
     // on -- for the first second of it (MW2_DEBUG_ONLINE_WAIT_MS, 0 for none,
     // 10 s at most) and, when the server's name has been found by then, for
-    // the end of its first try, which is at most 11 s of the handshake's own (a
-    // Welcome within 5 s, the playlists within 5 s, a second of margin). A name
-    // that has not been found -- a dead resolver -- holds the title for that
-    // first second and no longer. A start still out goes on beside the title,
-    // which starts offline. Settles what the title is to see for the whole run:
-    // Live() and the player's number. Returns at once with nothing starting.
+    // the end of its first try, which is at most 13 s of the handshake's own (a
+    // Welcome within 5 s at the address the system's resolver gave and within
+    // 2 s at the relay's last known one, the playlists within 5 s, a second of
+    // margin; with MW2_SERVER_PUBLIC_DNS the public resolvers' 2 s and 2 s at
+    // each address of theirs come on top, and a try that outlasts the wait goes
+    // on beside the title). A name that has not been found -- a dead resolver
+    // -- holds the title for that first second and no longer. A start still
+    // out goes on beside the title, which starts offline. Settles what the
+    // title is to see for the whole run: Live() and the player's number.
+    // Returns at once with nothing starting.
     void Settle();
     // The run is ending: no more tries, and a start that is waiting on the
     // network ends. Does not wait for a lookup that is out.
@@ -319,6 +343,9 @@ namespace online
     struct StartInputs
     {
         std::string server, password, dns;         // MW2_SERVER, MW2_SERVER_PASSWORD, MW2_DEBUG_DNS
+        std::string serverKnown;                   // MW2_SERVER_KNOWN: the address the project's relay was last known at, from the release notes
+        bool publicDns = false;                    // MW2_SERVER_PUBLIC_DNS: the public resolvers may be asked for the relay's name
+        std::string publicResolvers;               // MW2_DEBUG_PUBLIC_DNS: their addresses in place of 1.1.1.1, 8.8.8.8 and 9.9.9.9
         std::optional<std::string> name, lanJoin;  // MW2_NAME, MW2_LAN_JOIN
         bool lanAccept = false;                    // MW2_LAN_ACCEPT
         uint64_t profile = 0;                      // the profile at the first controller (signin.h), 48 bits

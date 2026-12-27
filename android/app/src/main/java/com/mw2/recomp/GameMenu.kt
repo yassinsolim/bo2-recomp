@@ -43,8 +43,11 @@ class GameMenu(context: Context, private val host: FrameLayout, private val onCl
         val label: String
     }
 
-    /** A line that does something when taken: opens a page, or closes the menu and acts. */
-    class Entry(override val label: String, val run: () -> Unit) : Row
+    /**
+     * A line that does something when taken: opens a page, or closes the menu
+     * and acts. [value] is what the line has to say now, at its end.
+     */
+    class Entry(override val label: String, val value: String = "", val run: () -> Unit) : Row
 
     /**
      * A setting with a few values in a row. [set] is given the new value's
@@ -93,9 +96,19 @@ class GameMenu(context: Context, private val host: FrameLayout, private val onCl
 
     // The whole screen while the menu is up: a touch beside the panel closes
     // it, and none reaches the on-screen pad underneath.
+    //
+    // It also holds the focus, in touch mode too. With no focused view,
+    // Android takes the first D-pad key after a touch of the screen to leave
+    // touch mode and swallows it (ViewRootImpl, checkForLeavingTouchModeAndConsume);
+    // with a focused view that is not looking to its children for focus, the
+    // key goes on, and the first press moves a row. The rows are not
+    // focusable: the menu keeps its own selected row.
     private val scrim = FrameLayout(context).apply {
         setOnClickListener { close() }
         isSoundEffectsEnabled = false
+        isFocusableInTouchMode = true
+        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        defaultFocusHighlightEnabled = false
     }
     private val heading = TextView(context).apply {
         setTextColor(accent)
@@ -140,6 +153,14 @@ class GameMenu(context: Context, private val host: FrameLayout, private val onCl
     val isOpen: Boolean
         get() = scrim.parent != null
 
+    /** The page shown, or null while the menu is shut. */
+    val current: Page?
+        get() = page
+
+    /** A finger is on a row. */
+    val isPressed: Boolean
+        get() = rowViews.any { it.isPressed }
+
     fun open(first: Page) {
         under.clear()
         if (!isOpen) {
@@ -155,6 +176,7 @@ class GameMenu(context: Context, private val host: FrameLayout, private val onCl
                     .apply { marginStart = dp(18); topMargin = dp(40); bottomMargin = dp(10) },
             )
             host.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            scrim.requestFocus()
             // A key let go while the menu was shut never came here.
             rowKeysHeld = 0
         }
@@ -167,9 +189,18 @@ class GameMenu(context: Context, private val host: FrameLayout, private val onCl
         show(next, 0)
     }
 
-    /** The page shown, made again: a row's choice changed what the others say. The row chosen stays chosen. */
+    /**
+     * The page shown, made again: a row's choice changed what the others say.
+     * The row chosen stays chosen, also where rows came or went above it. A
+     * list the player has scrolled away from it by touch stays where it is.
+     */
     fun replace(next: Page) {
-        if (isOpen) show(next, selected)
+        if (!isOpen) return
+        val chosen = page?.rows?.getOrNull(selected)?.label
+        val at = if (next.rows.getOrNull(selected)?.label == chosen) selected else next.rows.indexOfFirst { it.label == chosen }
+        val line = rowViews.getOrNull(selected)
+        val seen = line != null && line.bottom > scroll.scrollY && line.top < scroll.scrollY + scroll.height
+        show(next, if (at >= 0) at else selected, seen)
     }
 
     fun close() {
@@ -187,7 +218,7 @@ class GameMenu(context: Context, private val host: FrameLayout, private val onCl
     }
 
     @SuppressLint("SetTextI18n")
-    private fun show(next: Page, select: Int) {
+    private fun show(next: Page, select: Int, inSight: Boolean = true) {
         page = next
         heading.text = next.title
         note.text = next.note
@@ -218,6 +249,15 @@ class GameMenu(context: Context, private val host: FrameLayout, private val onCl
                 },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
+            if (row is Entry && row.value.isNotEmpty()) line.addView(
+                TextView(context).apply {
+                    text = row.value
+                    setTextColor(faint)
+                    textSize = 13f
+                    gravity = Gravity.END
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8); marginEnd = dp(6) },
+            )
             if (row is Choice) {
                 line.addView(arrow("◀") { select(at); step(row, -1) })
                 val value = TextView(context).apply {
@@ -235,7 +275,7 @@ class GameMenu(context: Context, private val host: FrameLayout, private val onCl
             rowViews.add(line)
             list.addView(line, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        select(select)
+        select(select, inSight)
     }
 
     /**
@@ -306,7 +346,7 @@ class GameMenu(context: Context, private val host: FrameLayout, private val onCl
         valueViews[row]?.text = row.values.getOrElse(row.index) { "" }
     }
 
-    private fun select(at: Int) {
+    private fun select(at: Int, inSight: Boolean = true) {
         val rows = page?.rows ?: return
         if (rows.isEmpty()) return
         selected = at.coerceIn(0, rows.lastIndex)
@@ -317,6 +357,7 @@ class GameMenu(context: Context, private val host: FrameLayout, private val onCl
                 setStroke(dp(1), accent)
             }
         }
+        if (!inSight) return
         // Kept in sight on a page longer than the screen.
         val line = rowViews[selected]
         scroll.post {
@@ -369,7 +410,11 @@ class GameMenu(context: Context, private val host: FrameLayout, private val onCl
                 if (first) acrossKeyCounts = MenuPush.across(1, 0, rowKeysHeld) != 0
                 if (down && acrossKeyCounts) move(if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1, 0)
             }
-            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (first) take()
+            // Enter, the numeric pad's Enter and Space are what View takes as a click (View.isConfirmKey): a
+            // keyboard's must not fall through to the scrim, which would close the menu.
+            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_SPACE,
+            -> if (first) take()
             KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> if (first) back()
             KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_MENU -> if (first) close()
             else -> return event.isFromPad()

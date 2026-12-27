@@ -39,6 +39,21 @@ namespace scene_share
         return level;
     }
 
+    // Whether a run draws its scene smaller at any time, by the three things
+    // it is started with (gpu/vulkan/renderer_scene.cpp, StartScene): the
+    // scene following the load (`follows`: MW2_SCENE_DYNAMIC, or what the
+    // device sustains where nothing says), a share held for the whole run
+    // (`share`: MW2_SCENE_SHARE's percent, 0 for none) and the most it is
+    // drawn at (`ceiling`: MW2_SCENE_CEILING's percent, 0 for none). A share
+    // is held whatever the load, so one that is the whole scene's step (93%
+    // and more) draws nothing smaller; without one a scene that follows the
+    // load may step down, and one that does not is held at its ceiling.
+    inline bool DrawsSmaller(bool follows, uint32_t share, uint64_t ceiling)
+    {
+        if (share) return LevelFor(share) != 0;
+        return follows || (ceiling && ceiling < 100 && LevelFor(uint32_t(ceiling)) != 0);
+    }
+
     // The part of a scene's width or height a step draws (level 0 the whole),
     // a whole number of 2 pixels, as the title's own sizes are.
     inline uint32_t Part(uint32_t whole, uint32_t level)
@@ -49,6 +64,18 @@ namespace scene_share
     // What a resolve rounds the end of a rectangle up to: a tile of EDRAM,
     // 80 samples across and 16 rows at most.
     inline constexpr uint32_t kTileColumns = 80, kTileRows = 16;
+
+    // A surface is a whole number of EDRAM tiles wide, and the scene's are
+    // told from the frame's by that width. Where the scene is as wide as the
+    // frame (a small chip's 960x540 scene under its 960x540 frame, `sharesFrame`)
+    // they are told by the sample count instead: the title draws its scene
+    // at 2x and its frame at 1x. `samples` is the title's own count of the
+    // surface, as a power of two (0 for 1x), `pitch` the surface's width in
+    // samples, a whole number of tiles.
+    inline constexpr bool OfScene(uint32_t pitch, uint32_t samples, uint32_t scenePitch, bool sharesFrame)
+    {
+        return pitch == scenePitch && (!sharesFrame || samples != 0);
+    }
 
     // A span of columns or rows of a resolve's rectangle, [at, at + size) in
     // the title's pixels, as the span of the part the scene was drawn in that

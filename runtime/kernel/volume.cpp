@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 
@@ -119,18 +120,41 @@ size_t ReadVolume::ReadAt(int descriptor, uint64_t at, void* out, size_t size) c
 #ifdef _WIN32
         // No shared descriptor here: every reader has its own, and the one
         // the volume keeps is read only while it is being opened.
-        if (_lseeki64(descriptor, int64_t(base_ + at + done), SEEK_SET) < 0) break;
+        if (_lseeki64(descriptor, int64_t(base_ + at + done), SEEK_SET) < 0)
+        {
+            NoteShortRead(at + done, size - done, errno);
+            break;
+        }
         const int got = _read(descriptor, static_cast<char*>(out) + done,
                               unsigned(std::min<size_t>(size - done, 1u << 30)));
 #else
         // At a position, not from the descriptor's own: one descriptor may
         // serve several of the title's threads at once.
         const ssize_t got = pread(descriptor, static_cast<char*>(out) + done, size - done, off_t(base_ + at + done));
+        // A signal can end a read before its first byte where a FUSE daemon
+        // serves the file (/sdcard, and a document the player picked), even
+        // under SA_RESTART; the stall report sends one to every thread.
+        if (got < 0 && errno == EINTR) continue;
 #endif
-        if (got <= 0) break;
+        if (got <= 0)
+        {
+            NoteShortRead(at + done, size - done, got < 0 ? errno : 0);
+            break;
+        }
         done += size_t(got);
     }
     return done;
+}
+
+void ReadVolume::NoteShortRead(uint64_t at, size_t missing, int error) const
+{
+    constexpr uint32_t kTold = 4;
+    const uint32_t before = shortReads_.fetch_add(1, std::memory_order_relaxed);
+    if (before >= kTold) return;
+    LOGW("disc: a read of %s stopped %zu bytes short, at byte %llu of %llu: %s%s", name_.c_str(), missing,
+         static_cast<unsigned long long>(base_ + at), static_cast<unsigned long long>(base_ + size_),
+         error ? std::strerror(error) : "the file ends there now",
+         before + 1 == kTold ? " (no more of these are told)" : "");
 }
 
 size_t ReadVolume::Read(int descriptor, const Entry& entry, uint64_t position, void* out, size_t size) const
@@ -259,6 +283,18 @@ std::shared_ptr<ReadVolume> ReadVolume::OpenDisc(const std::string& source, std:
     return volume;
 }
 
+namespace
+{
+    std::string Hex(const uint8_t* bytes, size_t size)
+    {
+        static constexpr char kDigits[] = "0123456789abcdef";
+        std::string out;
+        out.reserve(size * 2);
+        for (size_t i = 0; i < size; i++) { out += kDigits[bytes[i] >> 4]; out += kDigits[bytes[i] & 15]; }
+        return out;
+    }
+}
+
 std::shared_ptr<ReadVolume> ReadVolume::OpenPackage(const fs::path& file, std::string& error)
 {
     return OpenPackage(install::Utf8(file), 0, UINT64_MAX, error);
@@ -268,7 +304,14 @@ std::shared_ptr<ReadVolume> ReadVolume::OpenPackage(const std::string& source, u
                                                     std::string& error)
 {
     std::shared_ptr<ReadVolume> volume(new ReadVolume);
-    if (!volume->OpenFile(source) || offset >= volume->size_) { error = "cannot be opened"; return nullptr; }
+    errno = 0;
+    if (!volume->OpenFile(source))
+    {
+        error = "cannot be opened";
+        error += errno ? std::string(" (") + std::strerror(errno) + ")" : " (it is empty)";
+        return nullptr;
+    }
+    if (offset >= volume->size_) { error = "cannot be opened (it ends before the package)"; return nullptr; }
     // From here every position is the package's own: a range past the
     // file's end is cut to it, and a package cut short says so below.
     volume->base_ = offset;
@@ -280,15 +323,20 @@ std::shared_ptr<ReadVolume> ReadVolume::OpenPackage(const std::string& source, u
     // console-signed one keeps two and lays its blocks out differently.
     std::vector<uint8_t> headerBytes(kHeaderEnd);
     uint8_t* const header = headerBytes.data();
+    char text[256];
     if (volume->ReadAt(fd, 0, header, 0x1000) != 0x1000 ||
         (std::memcmp(header, "LIVE", 4) != 0 && std::memcmp(header, "PIRS", 4) != 0))
     {
-        error = "is not a downloaded content package (LIVE or PIRS)";
+        std::snprintf(text, sizeof text,
+                      "is not a downloaded content package (LIVE or PIRS): it begins with %02x%02x%02x%02x and is %llu bytes long",
+                      header[0], header[1], header[2], header[3], (unsigned long long)volume->size_);
+        error = text;
         return nullptr;
     }
     if (((Be32(header + 0x340) + 0xFFF) & 0xF000) >> 12 != 0xB)
     {
-        error = "is not a read-only package";
+        std::snprintf(text, sizeof text, "is not a read-only package: its header size is 0x%X", Be32(header + 0x340));
+        error = text;
         return nullptr;
     }
     // What a copy can do to a package is checked here, before the title is
@@ -306,14 +354,20 @@ std::shared_ptr<ReadVolume> ReadVolume::OpenPackage(const std::string& source, u
     const auto hash = install::crypto::Sha1(header + 0x344, kHeaderEnd - 0x344);
     if (std::memcmp(hash.data(), header + 0x32C, hash.size()) != 0)
     {
-        error = "is damaged: its header does not match its own checksum";
+        // Both hashes: a changed file gives the same two values each time, a
+        // failing read does not.
+        std::snprintf(text, sizeof text,
+                      "is damaged: its header does not match its own checksum (SHA-1 stored %s, computed %s, header size 0x%X, %llu bytes long)",
+                      Hex(header + 0x32C, hash.size()).c_str(), Hex(hash.data(), hash.size()).c_str(), Be32(header + 0x340),
+                      (unsigned long long)volume->size_);
+        error = text;
         return nullptr;
     }
     if (const uint32_t blocks = Be32(header + 0x395); blocks && BlockOffset(blocks - 1) + kBlock > volume->size_)
     {
-        char text[96];
-        std::snprintf(text, sizeof text, "is incomplete: %.1f of %.1f MB are there", volume->size_ / 1e6,
-                      (BlockOffset(blocks - 1) + kBlock) / 1e6);
+        std::snprintf(text, sizeof text, "is incomplete: %.1f of %.1f MB are there (%llu of %llu bytes)", volume->size_ / 1e6,
+                      (BlockOffset(blocks - 1) + kBlock) / 1e6, (unsigned long long)volume->size_,
+                      (unsigned long long)(BlockOffset(blocks - 1) + kBlock));
         error = text;
         return nullptr;
     }

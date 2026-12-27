@@ -144,10 +144,41 @@ class Prefs(context: Context) {
     val surfaceScale: Float
         get() = if (sharpening > 0) 1f else resolutionScale
 
-    /** Multisampling. Off by default: it is pure cost on a tiled GPU. */
-    var multisampling: Boolean
-        get() = store.getBoolean(KEY_MSAA, false)
-        set(value) = store.edit().putBoolean(KEY_MSAA, value).apply()
+    /**
+     * Anti-aliasing, one of AntiAliasing's stops. Off by default: multisampling is pure cost on a tiled GPU, and
+     * the filter softens small text. An app before the choice kept an on/off switch for the title's multisampling:
+     * it is read where this was never stored, and written with it, for an app put back to an older build. A
+     * multisampled stop reads as Off where the title has none on this chip ([multisampling]), whatever is stored:
+     * the stored stop itself is kept, so World at War's 4x chosen on an Adreno is read again as 4x there.
+     */
+    var antiAliasing: Int
+        get() = AntiAliasing.inTitle(
+            AntiAliasing.mode(
+                if (store.contains(KEY_ANTI_ALIASING)) store.getInt(KEY_ANTI_ALIASING, AntiAliasing.OFF) else null,
+                if (store.contains(KEY_MSAA)) store.getBoolean(KEY_MSAA, false) else null,
+            ),
+            multisampling,
+        )
+        set(value) = store.edit().putInt(KEY_ANTI_ALIASING, AntiAliasing.mode(value, null))
+            .putBoolean(KEY_MSAA, AntiAliasing.multisampled(value)).apply()
+
+    /**
+     * Whether this title has the multisampled stops on this phone's chip (AntiAliasing.multisampling): every
+     * title but World at War everywhere, World at War on a Qualcomm Adreno, named by the OpenGL ES driver.
+     */
+    val multisampling: Boolean
+        get() = AntiAliasing.multisampling(Title.multisamplingAdrenoOnly) { gpuText }
+
+    private val gpuText: String by lazy { DeviceInfo.gpu(app) }
+
+    /**
+     * The sample counts the graphics chip can multisample at, as the game's renderer last reported them (Vulkan's
+     * sample count bits; NativeBridge.nativeSampleCounts), 0 until a game has run on this install: the settings'
+     * own process has no renderer to ask, and offers the stops the chip draws (AntiAliasing.offered).
+     */
+    var sampleCounts: Int
+        get() = store.getInt(KEY_SAMPLE_COUNTS, 0)
+        set(value) = store.edit().putInt(KEY_SAMPLE_COUNTS, value).apply()
 
     /**
      * The scheduler's utilization clamp on the game thread (uClamp,
@@ -210,26 +241,29 @@ class Prefs(context: Context) {
         set(value) = store.edit().putBoolean(KEY_FILL_SCREEN, value).apply()
 
     /**
-     * Picture shape (Settings, Graphics, Advanced): [PictureShape.WIDE], the
-     * console's 16:9 and the default, or [PictureShape.FOUR_THREE], the game's
-     * own 4:3 mode shown between black bars (MW2_PICTURE_43). It applies at
-     * the next game start. A title that does not offer it is always wide.
+     * Picture shape (Settings, Graphics, Screen): [PictureShape.WIDE], the
+     * console's 16:9 and the default, [PictureShape.FOUR_THREE], the game's
+     * own 4:3 mode shown between black bars (MW2_PICTURE_43), or
+     * [PictureShape.ULTRAWIDE], the screen's own shape where the title and
+     * the screen offer it (MW2_RENDER; a run takes it as 16:9 where they do
+     * not, PictureShape.shapeOfRun). It applies at the next game start. A
+     * title that does not offer the shapes is always wide.
      */
     var pictureShape: Int
         get() = if (!Title.hasPictureShape) PictureShape.WIDE
-        else store.getInt(KEY_PICTURE_SHAPE, PictureShape.WIDE).coerceIn(PictureShape.WIDE, PictureShape.FOUR_THREE)
+        else store.getInt(KEY_PICTURE_SHAPE, PictureShape.WIDE).coerceIn(PictureShape.WIDE, PictureShape.ULTRAWIDE)
         set(value) = store.edit()
-            .putInt(KEY_PICTURE_SHAPE, value.coerceIn(PictureShape.WIDE, PictureShape.FOUR_THREE)).apply()
+            .putInt(KEY_PICTURE_SHAPE, value.coerceIn(PictureShape.WIDE, PictureShape.ULTRAWIDE)).apply()
 
     /**
      * The Screen setting (Settings, Graphics; the in-game menu): one control
      * combining the picture's shape ([PictureShape.screenShape]) with whether
      * the picture is fitted to the screen or stretched to fill it
      * ([PictureShape.screenFill]). It is only a view over [pictureShape] and
-     * [fillScreen] above -- the same two things the runtime (MW2_PICTURE_43)
-     * and the surface sizing read -- so nothing new is stored and an old save,
-     * or a downgrade that reads the old keys, still works. A title that does
-     * not offer 4:3 keeps its shape wide whatever the stop.
+     * [fillScreen] above -- the same two things the runtime (MW2_PICTURE_43,
+     * MW2_RENDER) and the surface sizing read -- so nothing new is stored and
+     * an old save, or a downgrade that reads the old keys, still works. A
+     * title that does not offer 4:3 keeps its shape wide whatever the stop.
      */
     var screenMode: Int
         get() = PictureShape.screenMode(pictureShape, fillScreen)
@@ -478,6 +512,8 @@ class Prefs(context: Context) {
         val edit = store.edit().putInt(KEY_PRESET, GraphicsPresets.AUTOMATIC).remove(KEY_CUSTOM)
             .remove(KEY_CUSTOM_RESOLUTION_SET)
         GraphicsPresets.values(GraphicsPresets.AUTOMATIC)?.let { put(edit, it) }
+        // Small graphics chip mode is on the page too, and no preset's (put) to set: Auto, as with no file.
+        edit.remove(KEY_SMALL_GPU)
         for (title in Title.entries) edit.remove(KEY_CHIP_MS + title.name).remove(KEY_TWICE_FAILED + title.name)
         edit.putBoolean(KEY_DRIVER_CHOICE_MADE, false).putString(KEY_DRIVER_DIR, "").putString(KEY_DRIVER_LIB, "")
         // And the app chooses again, with what failed before forgotten (DriverAuto.run).
@@ -508,7 +544,7 @@ class Prefs(context: Context) {
         "resolution ${(resolutionScale * 100).toInt()}%, internal multiplier ${renderScale}x, 3D scene " +
             arrayOf("follows the load", "whole (chosen)", "at ${GraphicsPresets.SMALLER_PERCENT}% (chosen)")[scene] +
             ", sharpening $sharpening%" +
-            ", multisampling ${if (multisampling) "on" else "off"}, fill ${if (fillScreen) "on" else "off"}",
+            ", anti-aliasing ${AntiAliasing.logName(antiAliasing)}, fill ${if (fillScreen) "on" else "off"}",
         "FPS limit " + (if (fpsFollowsDevice) "auto (starts at $fpsLimit, may go to one of ${fpsSteps.joinToString("/")})"
         else "$fpsLimit (chosen)") +
             ", sun shadows " + arrayOf("auto (measured)", "on (chosen)", "off (chosen)")[sunShadows] +
@@ -565,6 +601,15 @@ class Prefs(context: Context) {
         get() = store.getBoolean(KEY_GAMEPAD, true)
         set(value) = store.edit().putBoolean(KEY_GAMEPAD, value).apply()
 
+    /**
+     * "Swap A/B and X/Y on controllers" (PadButtonSwap): the button a
+     * controller sends as A acts as B and B as A, X as Y and Y as X, in the
+     * game and on the app's screens. Off unless the player turns it on.
+     */
+    var swapFaceButtons: Boolean
+        get() = store.getBoolean(KEY_SWAP_FACE_BUTTONS, false)
+        set(value) = store.edit().putBoolean(KEY_SWAP_FACE_BUTTONS, value).apply()
+
     var vibration: Boolean
         get() = store.getBoolean(KEY_VIBRATION, true)
         set(value) = store.edit().putBoolean(KEY_VIBRATION, value).apply()
@@ -577,6 +622,12 @@ class Prefs(context: Context) {
         override fun get(key: String, default: Boolean) = store.getBoolean(key, default)
         override fun set(key: String, value: Boolean) = store.edit().putBoolean(key, value).apply()
     })
+
+    /** Where the performance counter sits on the game's screen (StatsPlace); top left unless the player chose. */
+    val statsPlace = StatsPlaceSetting(object : StatsPlaceSetting.Ints {
+        override fun get(key: String, default: Int) = store.getInt(key, default)
+        override fun set(key: String, value: Int) = store.edit().putInt(key, value).apply()
+    }, context.resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL)
 
     /**
      * How far a finger on the look area turns the view: degrees for a
@@ -631,7 +682,17 @@ class Prefs(context: Context) {
         get() = store.getBoolean(LookInvert.KEY_GYRO_HORIZONTAL, false)
         set(value) = store.edit().putBoolean(LookInvert.KEY_GYRO_HORIZONTAL, value).apply()
 
-    /** What the gyroscope turns by: the two switches a finger has, and its own left and right on top. */
+    /**
+     * The gyroscope's own up and down, turned round on top of
+     * [invertLookVertical] (LookInvert.forGyroscope): when the gyroscope looks
+     * the wrong way up and down and a swipe the right way, which the one
+     * switch a finger shares with it cannot put right. A finger never reads it.
+     */
+    var invertGyroVertical: Boolean
+        get() = store.getBoolean(LookInvert.KEY_GYRO_VERTICAL, false)
+        set(value) = store.edit().putBoolean(LookInvert.KEY_GYRO_VERTICAL, value).apply()
+
+    /** What the gyroscope turns by: the two switches a finger has, and its own left and right, and up and down, on top. */
     val gyroInvert: LookInvert
         get() = LookInvert.forGyroscopeIn(store)
 
@@ -669,6 +730,19 @@ class Prefs(context: Context) {
     var autoSprint: Boolean
         get() = store.getBoolean(KEY_AUTO_SPRINT, false)
         set(value) = store.edit().putBoolean(KEY_AUTO_SPRINT, value).apply()
+
+    /**
+     * "Double-tap the look area to sprint" (LookSprint): the second of two
+     * quick taps on the look area presses sprint. Off unless the player
+     * turns it on.
+     */
+    var lookSprint: Boolean
+        get() = store.getBoolean(KEY_LOOK_SPRINT, false)
+        set(value) = store.edit().putBoolean(KEY_LOOK_SPRINT, value).apply()
+
+    /** The double tap is used: it is on and "Tap the look area to fire" does not have the taps (LookSprint.acts). */
+    val lookSprintActs: Boolean
+        get() = LookSprint.acts(lookSprint, tapToFire)
 
     /** The gyroscope turning the view: [GYRO_OFF], [GYRO_ALWAYS] or [GYRO_AIMING]. */
     var gyroMode: Int
@@ -1025,6 +1099,19 @@ class Prefs(context: Context) {
         get() = store.getString(KEY_UPDATE_TAG, "") ?: ""
         set(value) = store.edit().putString(KEY_UPDATE_TAG, value).apply()
 
+    /**
+     * The update the player asked for and that has been neither installed nor let go of: where it is, which version
+     * it is, how big, and the download manager's id of it once asked for; null for none. The launcher's process is
+     * often ended meanwhile (the game runs for the memory it takes, and on Android 11 turning on "Install unknown
+     * apps" ends it too), and what a process kept in a variable is then gone: it is kept here so the launcher that
+     * comes back can still install what finished, or ask for the download it was waiting to (UpdateInstall).
+     */
+    var pendingUpdate: UpdateInstall.Request?
+        get() = UpdateInstall.Request.decode(store.getString(KEY_UPDATE_PENDING, null))
+        set(value) = store.edit().apply {
+            if (value == null) remove(KEY_UPDATE_PENDING) else putString(KEY_UPDATE_PENDING, value.encode())
+        }.apply()
+
     /** Shown once, the first time the player opens the app. */
     var seenWelcome: Boolean
         get() = store.getBoolean(KEY_WELCOME, false)
@@ -1167,6 +1254,10 @@ class Prefs(context: Context) {
         get() = store.getString(KEY_PLAYER_NAME, "").orEmpty().trim().ifEmpty { defaultPlayerName }
         set(value) = store.edit().putString(KEY_PLAYER_NAME, value.trim().take(MAX_PLAYER_NAME)).apply()
 
+    /** Whether [playerName] is one the player chose, and not the device's own. */
+    val playerNameChosen: Boolean
+        get() = playerName != defaultPlayerName
+
     /**
      * The device's model and four characters of the number Android keeps for
      * this app on this device (it outlives an update, and differs between two
@@ -1225,6 +1316,16 @@ class Prefs(context: Context) {
         set(value) = store.edit().putString(KEY_RELAY_ADDRESS, value.trim()).apply()
 
     /**
+     * The address the project's relay was last known at, as the newest
+     * release notes that give one say (ReleaseNotes.relayAddress; the update
+     * check reads them), for MW2_SERVER_KNOWN. Empty until one has: the
+     * runtime then has its own built in.
+     */
+    var relayKnownAddress: String
+        get() = store.getString(KEY_RELAY_KNOWN_ADDRESS, "") ?: ""
+        set(value) = store.edit().putString(KEY_RELAY_KNOWN_ADDRESS, value).apply()
+
+    /**
      * Modern Warfare 3's multiplayer, experimental: signed in to Xbox LIVE
      * (MW2_LIVE). Its Xbox LIVE menu also wants the publisher's servers, so
      * this is for testing; players meet in System Link without it.
@@ -1251,6 +1352,20 @@ class Prefs(context: Context) {
         get() = store.getBoolean(KEY_VOICE_PTT, true)
         set(value) = store.edit().putBoolean(KEY_VOICE_PTT, value).apply()
 
+    /**
+     * Friends and parties across the games (SocialClient.kt), while the
+     * multiplayer plays through a server. Off: the app never asks the
+     * friends server for anything.
+     */
+    var social: Boolean
+        get() = store.getBoolean(KEY_SOCIAL, true)
+        set(value) = store.edit().putBoolean(KEY_SOCIAL, value).apply()
+
+    /** The friends server's address as typed (SocialClient.address reads it); empty is the project's own. */
+    var socialAddress: String
+        get() = store.getString(KEY_SOCIAL_ADDRESS, "") ?: ""
+        set(value) = store.edit().putString(KEY_SOCIAL_ADDRESS, value.trim()).apply()
+
     /** What the runtime is given as MW2_NETWORK (NetworkSwitches.backend). */
     val networkBackend: String
         get() = NetworkSwitches.backend(networkMode, relayAddress)
@@ -1262,6 +1377,8 @@ class Prefs(context: Context) {
          * runs it (docs/relay.md); a player may point Online at another.
          */
         const val DEFAULT_RELAY_ADDRESS = "mw3.yassin.app:3074"
+        /** The friends server every copy starts with, which runs beside that relay. */
+        const val DEFAULT_SOCIAL_ADDRESS = "https://mw3.yassin.app/social"
         const val NETWORK_ONLINE = "online"
         const val NETWORK_LAN = "lan"
         const val NETWORK_OFF = "off"
@@ -1270,7 +1387,10 @@ class Prefs(context: Context) {
         const val MAX_PLAYER_NAME = 15
         private const val KEY_NETWORK_MODE = "networkMode"
         private const val KEY_RELAY_ADDRESS = "relayAddress"
+        private const val KEY_RELAY_KNOWN_ADDRESS = "relayKnownAddress"
         private const val KEY_LIVE_SIGN_IN = "liveSignIn"
+        private const val KEY_SOCIAL = "social"
+        private const val KEY_SOCIAL_ADDRESS = "socialAddress"
         private const val KEY_FPS_LIMIT = "fpsLimit"
         private const val KEY_SUN_SHADOWS = "sunShadows"
         private const val KEY_SMALL_GPU = "smallGpu"
@@ -1290,12 +1410,14 @@ class Prefs(context: Context) {
         private const val KEY_TWICE_FAILED = "bestLookingTwiceFailed."
         private const val KEY_SHARPENING = "sharpening"
         private const val KEY_MSAA = "multisampling"
+        private const val KEY_ANTI_ALIASING = "antiAliasing"
         private const val KEY_UCLAMP = "uclamp"
         private const val KEY_DETAIL_BIAS = "detailBias"
         /** As on the console, reduced, low: what the slider stops at. */
         val DETAIL_BIASES = intArrayOf(1, 2, 4)
         private const val KEY_TEXTURE_MB = "textureBudgetMB"
         private const val KEY_SHOW_STATS = "showStats"
+        private const val KEY_SAMPLE_COUNTS = "sampleCounts"
         private const val KEY_ACHIEVEMENT_POPUPS = "achievementPopups"
         private const val KEY_ACHIEVEMENT_SOUND = "achievementSound"
         private const val KEY_FILL_SCREEN = "fillScreen"
@@ -1307,6 +1429,7 @@ class Prefs(context: Context) {
         private const val KEY_VOICE_LANGUAGE = "voiceLanguage"
         private const val KEY_TOUCH = "touchControls"
         private const val KEY_GAMEPAD = "gamepad"
+        private const val KEY_SWAP_FACE_BUTTONS = "swapFaceButtons"
         private const val KEY_VIBRATION = "vibration"
         private const val KEY_TOUCH_LOOK = "touchLookDegreesPerCm"
         private const val KEY_TOUCH_LOOK_VERTICAL = "touchLookVertical"
@@ -1316,6 +1439,7 @@ class Prefs(context: Context) {
         private const val KEY_AIM_WHEN_FIRING_DELAY = "aimWhenFiringDelay"
         private const val KEY_FLOATING_STICK = "floatingStick"
         private const val KEY_AUTO_SPRINT = "autoSprint"
+        private const val KEY_LOOK_SPRINT = "lookSprint"
         private const val KEY_GYRO_MODE = "gyroMode"
         private const val KEY_GYRO_SENSITIVITY = "gyroSensitivity"
         /** The gyroscope's settings, in the order the runtime numbers them (android/input.cpp). */
@@ -1364,6 +1488,7 @@ class Prefs(context: Context) {
         private const val KEY_WELCOME = "seenWelcome"
         private const val KEY_AUTO_LAUNCH = "autoLaunch"
         private const val KEY_UPDATE_TAG = "seenUpdateTag"
+        private const val KEY_UPDATE_PENDING = "pendingUpdate"
         private const val KEY_PAD_WARNING = "seenPadWarning"
         private const val KEY_GAME_HELP = "seenGameHelp"
         private const val KEY_SETUP_FINISHED = "setupFinished"
@@ -1376,9 +1501,11 @@ class Prefs(context: Context) {
         private const val KEY_MAP_VOTE = "mapVote"
         /**
          * A server has 18 slots and the host keeps one. Advanced Warfare's
-         * has 12 on this console.
+         * has 12 on this console, and Black Ops' and Black Ops II's own bots
+         * (Combat Training's) play six a side: their runtime takes 11 at
+         * most (bo1_bots.cpp, kMostBots).
          */
-        val MAX_BOTS: Int = if (Title.isAw) 11 else 17
+        val MAX_BOTS: Int = if (Title.isAw || Title.isBo1 || Title.isBo2) 11 else 17
         private const val KEY_MATCH_GRAVITY = "matchGravity"
         private const val KEY_MATCH_SPEED = "matchSpeed"
         private const val KEY_MATCH_JUMP = "matchJump"

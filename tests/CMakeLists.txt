@@ -47,6 +47,8 @@ add_executable(durable-test
     "${CMAKE_CURRENT_SOURCE_DIR}/durable_test.cpp"
     "${MW2_RUNTIME}/kernel/durable.cpp")
 target_include_directories(durable-test PRIVATE "${MW2_RUNTIME}")
+find_package(Threads REQUIRED)
+target_link_libraries(durable-test PRIVATE Threads::Threads)
 add_test(NAME durable COMMAND durable-test)
 
 # ---- a checkpoint's file waits for its save to be whole --------------------
@@ -60,6 +62,17 @@ add_executable(checkpoint-gate-test
     "${CMAKE_CURRENT_SOURCE_DIR}/checkpoint_gate_test.cpp")
 target_include_directories(checkpoint-gate-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
 add_test(NAME checkpoint-gate COMMAND checkpoint-gate-test)
+
+# ---- a save whose name is not the campaign's stays in memory --------------
+# World at War's device holds the campaign's save and Resume Game loads that
+# one file; a Nazi Zombies match's start save and the menu's Credits
+# level-start save (C0423) each commit a save of their own, and written they
+# replaced the campaign's checkpoint. The rule that keeps such names in memory
+# (runtime/checkpoint_names.h).
+add_executable(checkpoint-names-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/checkpoint_names_test.cpp")
+target_include_directories(checkpoint-names-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+add_test(NAME checkpoint-names COMMAND checkpoint-names-test)
 
 # ---- a save package the title cannot read back -----------------------------
 # What is judged unreadable of World at War's save file (a length of 0, a
@@ -211,6 +224,26 @@ add_executable(bind-state-test
 target_include_directories(bind-state-test PRIVATE "${MW2_RUNTIME}/gpu/vulkan")
 add_test(NAME bind-state COMMAND bind-state-test)
 
+# ---- a depth resolve's copy read for its stencil -----------------------------
+# Which fetch of a depth copy reads the surface's bytes (8_8_8_8: the stencil
+# is its blue), in which frames the resolves copy the stencil out for it, and
+# which frame's image a fetch is given (runtime/gpu/vulkan/stencil_copy.h):
+# Advanced Warfare's outline round a marked figure, which was not drawn.
+add_executable(stencil-copy-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/stencil_copy_test.cpp")
+target_include_directories(stencil-copy-test PRIVATE "${MW2_RUNTIME}/gpu/vulkan")
+add_test(NAME stencil-copy COMMAND stencil-copy-test)
+
+# ---- where in a surface a depth resolve lands ---------------------------------
+# A resolve whose address is inside a surface an earlier resolve of the frame
+# started is a part of it; the address says how far down and how far across
+# (runtime/gpu/vulkan/resolve_place.h). World at War's atlas of four spot
+# light shadow maps, whose second and fourth were written in the wrong place.
+add_executable(resolve-place-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/resolve_place_test.cpp")
+target_include_directories(resolve-place-test PRIVATE "${MW2_RUNTIME}/gpu/vulkan")
+add_test(NAME resolve-place COMMAND resolve-place-test)
+
 # ---- how much of a frame may wait for a pipeline unskipped --------------------
 # The share of a frame's draws a Mali skips for pipelines still compiling
 # before the next waits for its own (runtime/gpu/vulkan/miss_budget.h); none
@@ -219,6 +252,16 @@ add_executable(miss-budget-test
     "${CMAKE_CURRENT_SOURCE_DIR}/miss_budget_test.cpp")
 target_include_directories(miss-budget-test PRIVATE "${MW2_RUNTIME}/gpu/vulkan")
 add_test(NAME miss-budget COMMAND miss-budget-test)
+
+# ---- the constants a stand-in is drawn with ------------------------------------
+# An object whose pipeline is compiling is drawn with its earlier draw's pixel
+# constants, which lie in the arena of a frame slot that a frame of two or
+# three slots writes over; they are kept first
+# (runtime/gpu/vulkan/stand_in_constants.h).
+add_executable(stand-in-constants-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/stand_in_constants_test.cpp")
+target_include_directories(stand-in-constants-test PRIVATE "${MW2_RUNTIME}/gpu/vulkan")
+add_test(NAME stand-in-constants COMMAND stand-in-constants-test)
 
 # ---- which vertices a draw reaches ---------------------------------------------
 # The vertex index offset the chip adds to every index of a draw
@@ -313,6 +356,24 @@ add_executable(audio-cushion-test
     "${CMAKE_CURRENT_SOURCE_DIR}/audio_cushion_test.cpp")
 target_include_directories(audio-cushion-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME audio-cushion COMMAND audio-cushion-test)
+
+# ---- how the sound sink opens a stream again ---------------------------------
+# What it does when a stream will not start or is disconnected, over and over,
+# or after a long time (runtime/audio_recovery.h): the low-latency mode, then
+# the ordinary one, waits that grow and are never given up (C0475, C0498, C0382).
+add_executable(audio-recovery-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/audio_recovery_test.cpp")
+target_include_directories(audio-recovery-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME audio-recovery COMMAND audio-recovery-test)
+
+# ---- what a texture read of a movie plane is given ---------------------------
+# The picture as it was published while the decoder writes the next one into
+# the same memory, and all of the texture's rows (runtime/movie_planes.h):
+# MW2's S.S.D.D. briefing split across at the 30 FPS limit (mw2-recomp#16).
+add_executable(movie-planes-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/movie_planes_test.cpp")
+target_include_directories(movie-planes-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME movie-planes COMMAND movie-planes-test)
 
 # ---- which titles raise the threads that kick the sound decoder -----------------
 # T_XMA_KICK_RAISES (runtime/title.h) for each title, as the title's own
@@ -424,6 +485,18 @@ add_executable(untested-program-test
 target_include_directories(untested-program-test PRIVATE "${MW2_RUNTIME}/gpu/vulkan")
 add_test(NAME untested-program COMMAND untested-program-test)
 
+# ---- a pixel program with a 1D lookup, out of the waterfall ----------------
+# Under Turnip a pixel program that looks a value up in a 1D texture reads its
+# own draw record (shader::PixelRecord::SubgroupButRamps): it is the module
+# the form without the waterfall gives, and every other program the module it
+# was.
+add_executable(ramp-record-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/ramp_record_test.cpp"
+    "${MW2_RUNTIME}/gpu/vulkan/shader_translator.cpp"
+    "${MW2_RUNTIME}/gpu/vulkan/spirv.cpp")
+target_include_directories(ramp-record-test PRIVATE "${MW2_RUNTIME}/gpu/vulkan")
+add_test(NAME ramp-record COMMAND ramp-record-test)
+
 # ---- a pixel program's generated parameter ---------------------------------
 # Where the title asks for it, a pixel program finds the pixel's place on the
 # title's surface and the primitive's kind in a temporary (World at War's
@@ -468,6 +541,53 @@ if(NOT WIN32)
     set_tests_properties(param-gen-draw PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 endif()
 
+# ---- the frame through the colour table, by the compute pass and drawn ------
+# MW2_FRAME_DRAWN=0 and 1 (gpu/vulkan/display_table.cpp, Apply and Draw). On a
+# device: the shown image is read back and must be the table's bytes both ways.
+# Made and skipped as param-gen-draw is.
+if(NOT WIN32)
+    if(TARGET Vulkan::Vulkan)
+        add_executable(frame-table-draw-test
+            "${CMAKE_CURRENT_SOURCE_DIR}/frame_table_draw_test.cpp"
+            "${MW2_RUNTIME}/gpu/vulkan/display_table.cpp"
+            "${MW2_RUNTIME}/gpu/vulkan/recorder.cpp"
+            "${MW2_RUNTIME}/gpu/vulkan/shader_translator.cpp"
+            "${MW2_RUNTIME}/gpu/vulkan/spirv.cpp"
+            "${MW2_RUNTIME}/gpu/vulkan/pipeline.cpp"
+            "${MW2_RUNTIME}/gpu/vulkan/bc_decoder.cpp")
+        target_compile_definitions(frame-table-draw-test PRIVATE MW2_HAVE_VULKAN=1)
+        target_include_directories(frame-table-draw-test PRIVATE "${MW2_RUNTIME}" "${MW2_RUNTIME}/gpu/vulkan")
+        target_link_libraries(frame-table-draw-test PRIVATE Vulkan::Vulkan)
+        set(FRAME_TABLE_DRAW frame-table-draw-test)
+    else()
+        set(FRAME_TABLE_DRAW sh -c "echo no Vulkan loader to link, skipped && exit 77")
+    endif()
+    add_test(NAME frame-table-draw COMMAND ${FRAME_TABLE_DRAW})
+    set_tests_properties(frame-table-draw PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+endif()
+
+# ---- the recorder's queue, its thread run for real ---------------------------
+# Every call is made once and in order, and a sleeping recorder is woken by
+# what is due (gpu/vulkan/recorder.cpp, whose sleep is the futex itself on
+# Linux and Android). A lost wake is a wait for ever, which the test's own
+# watchdog fails. It calls nothing of Vulkan: the headers are enough.
+if(TARGET Vulkan::Vulkan OR Vulkan_INCLUDE_DIR)
+    find_package(Threads REQUIRED)
+    add_executable(recorder-test
+        "${CMAKE_CURRENT_SOURCE_DIR}/recorder_test.cpp"
+        "${MW2_RUNTIME}/gpu/vulkan/recorder.cpp")
+    target_compile_definitions(recorder-test PRIVATE MW2_HAVE_VULKAN=1)
+    target_include_directories(recorder-test PRIVATE "${MW2_RUNTIME}" "${MW2_RUNTIME}/gpu/vulkan")
+    target_link_libraries(recorder-test PRIVATE Threads::Threads)
+    if(TARGET Vulkan::Vulkan)
+        target_link_libraries(recorder-test PRIVATE Vulkan::Vulkan)
+    else()
+        target_include_directories(recorder-test PRIVATE "${Vulkan_INCLUDE_DIR}")
+    endif()
+    add_test(NAME recorder COMMAND recorder-test)
+    set_tests_properties(recorder PROPERTIES TIMEOUT 180)
+endif()
+
 # ---- the records a program with the generated parameter took the place of --
 # A program drawn with the parameter goes by another name. The pipelines a run
 # from before the parameter recorded under the old one leave the list when the
@@ -476,6 +596,14 @@ endif()
 add_executable(superseded-records-test "${CMAKE_CURRENT_SOURCE_DIR}/superseded_records_test.cpp")
 target_include_directories(superseded-records-test PRIVATE "${MW2_RUNTIME}/gpu/vulkan")
 add_test(NAME superseded-records COMMAND superseded-records-test)
+
+# ---- the programs the sun's shadows draw with, by the ones without them ----
+# The pipelines are built before the shadows come on, from what the title's
+# loader says of each material: a pair is counted once, one the shadows do not
+# change is none, and a pair two materials share has both their shadowed ones.
+add_executable(shadow-twins-test "${CMAKE_CURRENT_SOURCE_DIR}/shadow_twins_test.cpp")
+target_include_directories(shadow-twins-test PRIVATE "${MW2_RUNTIME}/gpu/vulkan")
+add_test(NAME shadow-twins COMMAND shadow-twins-test)
 
 # ---- a recorded command stream is played only when it is whole -------------
 # The replay executes a recording's records as it reads them; a file whose
@@ -491,6 +619,18 @@ add_executable(relaxed-pixels-test
     "${MW2_RUNTIME}/gpu/vulkan/spirv.cpp")
 target_include_directories(relaxed-pixels-test PRIVATE "${MW2_RUNTIME}/gpu/vulkan")
 add_test(NAME relaxed-pixels COMMAND relaxed-pixels-test)
+
+# MW2_PIXEL_RECORD_BLOCK: a pixel program's record texels from a uniform block
+# bound at the draw's record; no fetch of the arena is left in that form, and
+# every other form and the option off are the modules they were. Also the two
+# rules of record_block.h: which devices have the block (a Mali and a Turnip
+# unasked, the switch either way) and which draws bind it again.
+add_executable(pixel-record-block-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/pixel_record_block_test.cpp"
+    "${MW2_RUNTIME}/gpu/vulkan/shader_translator.cpp"
+    "${MW2_RUNTIME}/gpu/vulkan/spirv.cpp")
+target_include_directories(pixel-record-block-test PRIVATE "${MW2_RUNTIME}/gpu/vulkan")
+add_test(NAME pixel-record-block COMMAND pixel-record-block-test)
 
 # ---- what the gradients instruction answers with ------------------------------
 # getGradients names two components of its source and answers each one's
@@ -582,6 +722,84 @@ add_executable(scene-share-test
 target_include_directories(scene-share-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME scene-share COMMAND scene-share-test)
 
+# The rows and columns of its 3D scene a title draws against the ones the
+# renderer takes the scene to have (render::kConsoleScene,
+# runtime/render_size.h), for a title that is not told its sizes: drawn at a
+# share of its size, the title's whole scene has to end where the part a
+# resolve stretches out ends. Black Ops draws 1024x608 (its video sizes, read
+# in the game's code), Black Ops II 880x720, the build with no title's
+# definitions 1024x600.
+function(scene_rows_title name columns rows)
+    add_executable(scene-rows-${name}-test
+        "${CMAKE_CURRENT_SOURCE_DIR}/scene_rows_test.cpp")
+    target_include_directories(scene-rows-${name}-test PRIVATE "${MW2_RUNTIME}")
+    target_compile_definitions(scene-rows-${name}-test PRIVATE
+        TITLE_SCENE_COLUMNS=${columns} TITLE_SCENE_ROWS=${rows} ${ARGN})
+endfunction()
+scene_rows_title(console 1024 600)
+scene_rows_title(bo1 1024 608 MW3_TITLE=1 BO1_TITLE=1)
+scene_rows_title(bo1mp 1024 608 MW3_TITLE=1 BO1_TITLE=1 BO1_TITLE_MP=1)
+scene_rows_title(bo2 880 720 MW3_TITLE=1 BO1_TITLE=1 BO2_TITLE=1)
+# Black Ops III shares Black Ops II's line in render_size.h; 880x720 here is
+# that line's size, kept so the line cannot lose the title unseen (its size
+# was not read again in that game's code for this check).
+scene_rows_title(bo3 880 720 MW3_TITLE=1 BO3_TITLE=1)
+# Registered here, not in the function: the workflow's count of add_test lines
+# is of lines.
+add_test(NAME scene-rows-console COMMAND scene-rows-console-test)
+add_test(NAME scene-rows-bo1 COMMAND scene-rows-bo1-test)
+add_test(NAME scene-rows-bo1mp COMMAND scene-rows-bo1mp-test)
+add_test(NAME scene-rows-bo2 COMMAND scene-rows-bo2-test)
+add_test(NAME scene-rows-bo3 COMMAND scene-rows-bo3-test)
+
+# Where a film and the bars beside it go on a frame wider than the film
+# (runtime/render_size.h): Modern Warfare 2's Ultrawide picture.
+add_executable(film-place-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/film_place_test.cpp")
+target_include_directories(film-place-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME film-place COMMAND film-place-test)
+
+# The hooks that place them (runtime/render_size.cpp), in each of Modern
+# Warfare 2's executables that has the film's (its block of runtime/title.h),
+# against a stand-in for the title's function that draws a film: on an
+# Ultrawide frame the two bars and the film arrive at the sides and between
+# them, what is drawn after a film is the title's own, and on the console's
+# frame and on a 4:3 one the title's pictures arrive as it asked for them.
+function(film_hook_title name)
+    add_executable(film-hook-${name}-test
+        "${CMAKE_CURRENT_SOURCE_DIR}/film_hook_test.cpp"
+        "${MW2_RUNTIME}/render_size.cpp")
+    target_include_directories(film-hook-${name}-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/stubs/film" "${MW2_RUNTIME}")
+    target_compile_definitions(film-hook-${name}-test PRIVATE ${ARGN})
+    if(WIN32)
+        target_link_options(film-hook-${name}-test PRIVATE -static)
+    endif()
+endfunction()
+film_hook_title(mw2 MW2_VERSION_TU0=1)
+film_hook_title(mw2mp MW2_TITLE_MP=1 MW2_VERSION_TU0=1)
+film_hook_title(mw2-tu6)
+# Registered here, not in the function: the workflow's count of add_test lines
+# is of lines.
+add_test(NAME film-hook-mw2 COMMAND film-hook-mw2-test)
+add_test(NAME film-hook-mw2mp COMMAND film-hook-mw2mp-test)
+add_test(NAME film-hook-mw2-tu6 COMMAND film-hook-mw2-tu6-test)
+
+# When the shaders the workers made at load and no draw has taken are given
+# back (runtime/prepared_release.h): MW2_PREPARED_RELEASE_SECONDS.
+add_executable(prepared-release-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/prepared_release_test.cpp")
+target_include_directories(prepared-release-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME prepared-release COMMAND prepared-release-test)
+
+# Which devices reset the title's occlusion brackets' queries from the host and
+# which bracket does (runtime/occlusion_reset.h): MW2_HOST_QUERY_RESET, and
+# the bracket the title left open, which is reset in the recording.
+add_executable(occlusion-reset-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/occlusion_reset_test.cpp")
+target_include_directories(occlusion-reset-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME occlusion-reset COMMAND occlusion-reset-test)
+
 # The Adreno 6xx gen1 class (runtime/adreno_class.h: 615 to 619) over the chip
 # names a kernel gives, and what only it is given: the shader budget the start
 # compiles, the scene's floor, and the bytes the scheduler's utilization clamp
@@ -616,6 +834,17 @@ target_include_directories(android-input-test PRIVATE "${MW2_RUNTIME}" "${MW2_RU
 target_compile_definitions(android-input-test PRIVATE MW2_ANDROID)
 add_test(NAME android-input COMMAND android-input-test)
 
+# The gyroscope's noise reaches no right stick, a hand's turn still does (runtime/android/input.cpp); once as a
+# title whose view is turned only by the stick, once as one that takes the turn as an angle as well.
+add_executable(gyro-noise-test "${CMAKE_CURRENT_SOURCE_DIR}/gyro_noise_test.cpp" "${MW2_RUNTIME}/android/input.cpp")
+target_include_directories(gyro-noise-test PRIVATE "${MW2_RUNTIME}" "${MW2_RUNTIME}/android")
+target_compile_definitions(gyro-noise-test PRIVATE MW2_ANDROID)
+add_test(NAME gyro-noise COMMAND gyro-noise-test)
+add_executable(gyro-noise-angle-test "${CMAKE_CURRENT_SOURCE_DIR}/gyro_noise_test.cpp" "${MW2_RUNTIME}/android/input.cpp")
+target_include_directories(gyro-noise-angle-test PRIVATE "${MW2_RUNTIME}" "${MW2_RUNTIME}/android")
+target_compile_definitions(gyro-noise-angle-test PRIVATE MW2_ANDROID GYRO_NOISE_ANGLE T_AimAssist_TurnByStick=1 T_AIM_TURN_OWED=1)
+add_test(NAME gyro-noise-angle COMMAND gyro-noise-angle-test)
+
 # ---- the DemonWare lobby stand-in ------------------------------------------
 # What MW3's multiplayer logs on to instead of its publisher's servers
 # (runtime/online/demonware.cpp): the stream's framing, the player's files read
@@ -647,6 +876,42 @@ add_executable(demonware-bo3-test
 target_include_directories(demonware-bo3-test PRIVATE "${MW2_RUNTIME}" "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
 target_compile_definitions(demonware-bo3-test PRIVATE BO3_TITLE=1)
 add_test(NAME demonware-bo3 COMMAND demonware-bo3-test)
+
+# As Ghosts builds it, which shares Advanced Warfare's code.
+add_executable(demonware-ghosts-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/demonware_test.cpp"
+    "${MW2_RUNTIME}/online/demonware.cpp"
+    "${MW2_RUNTIME}/kernel/durable.cpp")
+target_include_directories(demonware-ghosts-test PRIVATE "${MW2_RUNTIME}" "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+target_compile_definitions(demonware-ghosts-test PRIVATE MW3_TITLE=1 AW_TITLE=1 GHOSTS_TITLE=1 AW_TITLE_MP=1 GHOSTS_TITLE_MP=1)
+add_test(NAME demonware-ghosts COMMAND demonware-ghosts-test)
+
+# As Black Ops' two executables build it: the archive each one's online menu
+# waits for, with that executable's files in it.
+add_executable(demonware-bo1-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/demonware_test.cpp"
+    "${MW2_RUNTIME}/online/demonware.cpp"
+    "${MW2_RUNTIME}/kernel/durable.cpp")
+target_include_directories(demonware-bo1-test PRIVATE "${MW2_RUNTIME}" "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+target_compile_definitions(demonware-bo1-test PRIVATE MW3_TITLE=1 BO1_TITLE=1 BO1_TITLE_MP=1)
+add_test(NAME demonware-bo1 COMMAND demonware-bo1-test)
+add_executable(demonware-bo1-zombies-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/demonware_test.cpp"
+    "${MW2_RUNTIME}/online/demonware.cpp"
+    "${MW2_RUNTIME}/kernel/durable.cpp")
+target_include_directories(demonware-bo1-zombies-test PRIVATE "${MW2_RUNTIME}" "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+target_compile_definitions(demonware-bo1-zombies-test PRIVATE MW3_TITLE=1 BO1_TITLE=1)
+add_test(NAME demonware-bo1-zombies COMMAND demonware-bo1-zombies-test)
+
+# As Black Ops II's multiplayer builds it: both modes' playlists and the
+# league rules in the archive, and its public matches in the lobby.
+add_executable(demonware-bo2-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/demonware_test.cpp"
+    "${MW2_RUNTIME}/online/demonware.cpp"
+    "${MW2_RUNTIME}/kernel/durable.cpp")
+target_include_directories(demonware-bo2-test PRIVATE "${MW2_RUNTIME}" "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+target_compile_definitions(demonware-bo2-test PRIVATE MW3_TITLE=1 BO1_TITLE=1 BO2_TITLE=1 BO1_TITLE_MP=1 BO2_TITLE_MP=1)
+add_test(NAME demonware-bo2 COMMAND demonware-bo2-test)
 
 # ---- the pipeline cache between runs ---------------------------------------
 # Whether the driver's pipeline cache is kept for the next run, by GPU and Mali
@@ -717,6 +982,21 @@ add_executable(exit-guard-test
 target_include_directories(exit-guard-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME exit-guard COMMAND exit-guard-test)
 
+# ---- a fault after the exit was chosen ---------------------------------------
+# The shutdown runs beside guest threads that cannot be stopped, and one of
+# them can fault while it does (runtime/exit_fault.h). That is said in three
+# lines and the shutdown ends the process with its own status; a fault in
+# play, a fault in the shutdown itself and a shutdown that does not finish
+# keep the full report and the fault's status. POSIX only: the fault handler
+# that asks is the one of the phone and of Linux.
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    add_executable(exit-fault-test "${CMAKE_CURRENT_SOURCE_DIR}/exit_fault_test.cpp")
+    target_include_directories(exit-fault-test PRIVATE "${MW2_RUNTIME}")
+    target_link_libraries(exit-fault-test PRIVATE Threads::Threads)
+    add_test(NAME exit-fault COMMAND exit-fault-test)
+endif()
+
 # ---- which copy of a save folder a copy is ----------------------------------
 # The player's XUIDs are the folder's profile plus this number
 # (runtime/online/copy_lock.h). It is counted in the folder: a copy alone in
@@ -767,9 +1047,59 @@ if(WIN32)
     target_link_libraries(online-server-test PRIVATE ws2_32)
 endif()
 add_test(NAME online-server COMMAND online-server-test)
-set_tests_properties(online-server PROPERTIES TIMEOUT 60)
+# Its cases that wait out a relay's silence take five to seven seconds each.
+set_tests_properties(online-server PROPERTIES TIMEOUT 120)
 add_test(NAME online-server-exit COMMAND online-server-test exit)
 set_tests_properties(online-server-exit PROPERTIES TIMEOUT 60)
+# The question the relay's start asks the public resolvers when neither the
+# address the system's resolver gave nor the relay's last known one answers,
+# with MW2_SERVER_PUBLIC_DNS (runtime/online/dns_query.h; C0424: a router's
+# cache with the relay's address of weeks before), and the reading of their
+# answer: the A records, past a CNAME, and nothing from what is not one; an
+# answer without an address still ends the wait for that resolver.
+add_executable(dns-query-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/dns_query_test.cpp")
+target_include_directories(dns-query-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME dns-query COMMAND dns-query-test)
+# The address the project's relay was last known at, which the start tries
+# before anything else when the system's address does not answer
+# (runtime/online/known_address.h): only for that relay's name, however it is
+# written, and the release notes' address (MW2_SERVER_KNOWN) in place of the
+# built-in one when it is an IPv4 address.
+add_executable(known-address-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/known_address_test.cpp")
+target_include_directories(known-address-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME known-address COMMAND known-address-test)
+
+# ---- friends, parties and lobby codes ----------------------------------------
+# The friends server's client (runtime/online/social_client.cpp) without a
+# server: every message and answer it knows, what it asks and when, and that a
+# dropped connection or bytes that are not the protocol leave nothing behind.
+# And a private lobby's code (lobby_code.cpp), asked and answered between
+# copies (players.cpp) over a relay in the test's memory, where a stranger
+# listens, repeats and changes what he hears.
+add_executable(social-client-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/social_client_test.cpp"
+    "${MW2_RUNTIME}/online/social_client.cpp")
+target_include_directories(social-client-test PRIVATE "${MW2_RUNTIME}")
+target_link_libraries(social-client-test PRIVATE Threads::Threads)
+add_test(NAME social-client COMMAND social-client-test)
+set_tests_properties(social-client PROPERTIES TIMEOUT 60)
+add_executable(lobby-code-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/lobby_code_test.cpp"
+    "${MW2_RUNTIME}/online/lobby_code.cpp"
+    "${MW2_RUNTIME}/online/players.cpp"
+    "${MW2_RUNTIME}/online/social_client.cpp"
+    "${MW2_RUNTIME}/kernel/sha.cpp")
+target_include_directories(lobby-code-test PRIVATE "${MW2_RUNTIME}" "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+target_link_libraries(lobby-code-test PRIVATE Threads::Threads)
+add_test(NAME lobby-code COMMAND lobby-code-test)
+set_tests_properties(lobby-code PROPERTIES TIMEOUT 60)
+# The client as a process the Android app's test of a real server talks to
+# (SocialServerTest.kt); it is no test by itself.
+add_executable(social-host "${CMAKE_CURRENT_SOURCE_DIR}/social_host.cpp" "${MW2_RUNTIME}/online/social_client.cpp")
+target_include_directories(social-host PRIVATE "${MW2_RUNTIME}")
+target_link_libraries(social-host PRIVATE Threads::Threads)
 
 # ---- whose a slot is, in a match with bots ----------------------------------
 # The test the title's own kick is overruled by (runtime/bot_slot.h, bots.cpp):
@@ -780,6 +1110,51 @@ add_executable(bot-slot-test
     "${CMAKE_CURRENT_SOURCE_DIR}/bot_slot_test.cpp")
 target_include_directories(bot-slot-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME bot-slot COMMAND bot-slot-test)
+
+# ---- which default class a bot asks for -------------------------------------
+# MW2_BOT_CLASS=<1-5|random> and the console's `bots class` (runtime/bot_class.h,
+# bots.cpp, C0436): a player's answer is read, one that is not an answer keeps
+# the setting, a pinned class is every bot's and an unpinned bot takes the draw.
+add_executable(bot-class-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/bot_class_test.cpp")
+target_include_directories(bot-class-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME bot-class COMMAND bot-class-test)
+
+# runtime/bots.cpp itself compiles for each title it serves (C0436: the pin was
+# first written without any build of the file). The recompiled code does not
+# exist here, so stubs/bots stands in for ppc_recomp_shared.h and the game
+# library's split (MW2_SPLIT_GAME) is the one that needs no recompiled symbols;
+# the object is built, not linked, and a title.h that no longer fits bots.cpp
+# fails this test as it fails a game build. Each ctest builds its own object.
+# bots.cpp is one `#ifdef T_SV_BotUserMoves` for a title that has the hook, so a
+# title that is not named right (MW2's disc version needs MW2_VERSION_TU0, as the
+# root CMakeLists has it) compiles to an empty object and passes; the guard
+# source (bots_compile_guard.cpp) is built with it and fails if the hook is not
+# there. The tests are registered below, one add_test line each (the workflow
+# counts the lines), and share a lock: they build in one directory.
+function(mw2_bots_compile_object name)
+    add_library(bots-compile-${name} OBJECT EXCLUDE_FROM_ALL
+        "${MW2_RUNTIME}/bots.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/bots_compile_guard.cpp")
+    target_include_directories(bots-compile-${name} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/stubs/bots" "${MW2_RUNTIME}")
+    target_compile_definitions(bots-compile-${name} PRIVATE MW2_SPLIT_GAME=1 ${ARGN})
+endfunction()
+
+mw2_bots_compile_object(mw2mp MW2_TITLE_MP=1 MW2_VERSION_TU0=1)
+mw2_bots_compile_object(mw3mp MW3_TITLE=1 MW3_TITLE_MP=1)
+mw2_bots_compile_object(cod4mp MW3_TITLE=1 COD4_TITLE=1 COD4_TITLE_MP=1)
+add_test(NAME bots-compile-mw2mp
+    COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target bots-compile-mw2mp)
+add_test(NAME bots-compile-mw3mp
+    COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target bots-compile-mw3mp)
+add_test(NAME bots-compile-cod4mp
+    COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target bots-compile-cod4mp)
+set_tests_properties(bots-compile-mw2mp bots-compile-mw3mp bots-compile-cod4mp
+    PROPERTIES RESOURCE_LOCK bots_compile)
+mw2_bots_compile_object(wawmp MW3_TITLE=1 WAW_TITLE=1 WAW_TITLE_MP=1)
+add_test(NAME bots-compile-wawmp
+    COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target bots-compile-wawmp)
+set_tests_properties(bots-compile-wawmp PROPERTIES RESOURCE_LOCK bots_compile)
 
 # ---- a game left in the background ------------------------------------------
 # The gate the frame loop and the mixer stop at while the app is not in front
@@ -872,6 +1247,16 @@ add_executable(blank-locked-rate-test
 target_include_directories(blank-locked-rate-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME blank-locked-rate COMMAND blank-locked-rate-test)
 
+# ---- one sample or the player's count ------------------------------------------
+# runtime/gpu/vulkan/msaa_choice.h: MW2_NO_MSAA=1 (the phone's default, the app's Off and
+# FXAA) draws 1x unless MW2_MSAA=<n> of 2 to 8 is set, which stands over it; the
+# renderer's and the launcher's wiring of it (the test reads their sources).
+add_executable(msaa-choice-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/msaa_choice_test.cpp")
+target_include_directories(msaa-choice-test PRIVATE "${MW2_RUNTIME}")
+target_compile_definitions(msaa-choice-test PRIVATE MW2_RUNTIME_DIR="${MW2_RUNTIME}")
+add_test(NAME msaa-choice COMMAND msaa-choice-test)
+
 # ---- the graphics driver's variables from a game folder's .env ---------------
 # settings::LoadDriverVariables (runtime/settings.cpp): the Android app's only
 # way to give Turnip an FD_DEV_FEATURES or a TU_DEBUG. FD_, TU_, IR3_ and MESA_
@@ -920,6 +1305,20 @@ field_of_view_title(bo2 MW3_TITLE=1 BO1_TITLE=1 BO2_TITLE=1)
 field_of_view_title(bo2mp MW3_TITLE=1 BO1_TITLE=1 BO1_TITLE_MP=1 BO2_TITLE=1 BO2_TITLE_MP=1)
 add_test(NAME field-of-view-bo2 COMMAND field-of-view-bo2-test)
 add_test(NAME field-of-view-bo2mp COMMAND field-of-view-bo2mp-test)
+# Modern Warfare 2's multiplayer, the disc's executable: no CG_CalcFov, the aim
+# state in a register, and a turn rate's factor kept against 65 degrees alone,
+# so the hip is read with cg_fovScale: split screen's hip turns as the
+# console's does there. The second factor (+292) is left to the title.
+add_executable(field-of-view-mw2mp-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/field_of_view_mw2mp_test.cpp"
+    "${MW2_RUNTIME}/field_of_view.cpp")
+target_include_directories(field-of-view-mw2mp-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/stubs/fov" "${MW2_RUNTIME}")
+target_compile_definitions(field-of-view-mw2mp-test PRIVATE MW2_TITLE_MP=1 MW2_VERSION_TU0=1)
+if(WIN32)
+    target_link_options(field-of-view-mw2mp-test PRIVATE -static)
+endif()
+add_test(NAME field-of-view-mw2mp COMMAND field-of-view-mw2mp-test)
 
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the

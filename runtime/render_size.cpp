@@ -11,7 +11,9 @@
 // draws at any shape. So the sizes are written after R_VideoSizes, and the
 // aspect after R_SetVidConfig: the frame's width over its height, square
 // pixels, and the scene's pixel aspect from it. A cinematic is letterboxed by
-// the title itself, whole between black bars.
+// the title itself, whole between black bars above and below; over a frame
+// wider than 16:9 (Ultrawide), where the title would pull it out to the
+// sides, the bars are put at its sides here (render::FilmPicture).
 //
 // MW2_SCENE=<w>x<h> is the scene by itself, under whichever frame: the title
 // stretches it over the frame as it does the console's, and works its pixel
@@ -41,6 +43,10 @@
 #include "render_size.h"
 #include "env.h"
 #include "log.h"
+#ifdef COD4_TITLE
+#include "adaptive.h"
+#include "scene_share.h"
+#endif
 
 #ifdef MW2_ANDROID
 #include "android/android.h"
@@ -54,7 +60,7 @@
 
 namespace
 {
-    constexpr float kConsoleAspect = 16.0f / 9.0f;
+    using render::kConsoleAspect;
 
     // The vidConfig's fields
     constexpr uint32_t kSceneWidth = 0, kSceneHeight = 4, kFrameWidth = 8, kFrameHeight = 12;
@@ -297,9 +303,50 @@ render::Size render::Shown(Size image)
     return Picture43() && Widescreen(image) ? Size{ 4, 3 } : image;
 }
 
+#ifdef COD4_TITLE
+namespace
+{
+    // Call of Duty 4 keeps no frame of its own beside a scene of the frame's
+    // size: the copy of the scene, the bloom over it, the HUD and a menu over
+    // the game are then drawn into the scene's surface, at its 2x, where a
+    // scene of another size has them in the frame's 1x one (Modern Warfare 2
+    // and 3 and Advanced Warfare keep the two apart at any size). A small
+    // chip's whole scene is the size of its frame (MW2_SCENE=console under
+    // 960x540), so a share of it (gpu/vulkan/renderer_scene.cpp) took the HUD
+    // and the save notice down with the scene: a K56 at 50% drew them at
+    // 480x270. Where the scene is drawn at a share, then, it is the next size
+    // under the frame's (render::SceneApart, 944x530), the title makes the
+    // frame apart, and the HUD and the menus are drawn at the frame's size as
+    // in the other three. A scene that is never drawn smaller stays the
+    // frame's size, in the one surface: one that follows nothing and has no
+    // share, and one drawn larger (MW2_SCALE), which takes no share.
+    // MW2_FRAME_APART=0 is the old way.
+    render::Size ApartFromFrame(render::Size scene)
+    {
+        const render::Size frame = render::Frame();
+        // What the renderer starts its scene with, and what it refuses a share for (StartScene).
+        render::ApartRun run;
+        run.keepsNoFrame = true;
+        run.asked = !env::Text("MW2_FRAME_APART") || env::Flag("MW2_FRAME_APART");
+        run.bySamples = !env::Text("MW2_SCENE_BY_SAMPLES") || env::Flag("MW2_SCENE_BY_SAMPLES");
+        run.larger = env::Number("MW2_SCALE", 1) > 1;
+        run.follows = env::Text("MW2_SCENE_DYNAMIC") ? env::Flag("MW2_SCENE_DYNAMIC") : adaptive::On();
+        if (const char* const text = env::Text("MW2_SCENE_SHARE")) std::sscanf(text, "%u", &run.share);
+        run.ceiling = env::Number("MW2_SCENE_CEILING", 0);
+        const render::Size apart = render::SceneGiven(scene, frame, run);
+        if (apart == scene) return scene;
+        LOGI("render: the scene is %ux%u under the %ux%u frame, not the frame's size: it is drawn at a share, and the"
+             " title draws its HUD and its menus into the surface of a scene the size of its frame; MW2_FRAME_APART=0"
+             " for the frame's size",
+             apart.width, apart.height, frame.width, frame.height);
+        return apart;
+    }
+}
+#endif
+
 render::Size render::SceneAsked()
 {
-    static const Size scene = [] {
+    static const Size wanted = [] {
         const Size frame = Frame();
         const Size own = Scene(frame);
         const char* asked = env::Text("MW2_SCENE");
@@ -347,7 +394,12 @@ render::Size render::SceneAsked()
         return *size;
 #endif
     }();
+#ifdef COD4_TITLE
+    static const Size scene = ApartFromFrame(wanted);
     return scene;
+#else
+    return wanted;
+#endif
 }
 
 #ifdef T_R_VideoSizes
@@ -417,6 +469,36 @@ GUEST_HOOK(T_R_SetVidConfig)
     PPC_STORE_U32(config + kFramePixelAspect, Bits(frameHeight * aspect / frameWidth));
 }
 
+#ifdef T_R_Cinematic_DrawLetterboxed
+namespace
+{
+    // Which of a film's three pictures R_DrawStretchPic is asked for next,
+    // while the title draws a film over a frame wider than the film; -1 at
+    // any other time.
+    thread_local int t_filmPicture = -1;
+}
+
+// A film over the frame: every one the title shows goes through here (the
+// logos, a mission's loading film, a cutscene, a film a level plays over the
+// whole screen). The title's function draws the two bars, then the film only
+// where the low byte of its first argument is set; the call without a film
+// (the letterbox fading out over the scene after one) is left as the title
+// draws it, bars of no height on a frame wider than the film: placed at the
+// sides they were two black bars fading over the picture's own sides.
+GUEST_HOOK(T_R_Cinematic_DrawLetterboxed)
+{
+    if ((ctx.r3.u32 & 0xFF) && render::Frame() != render::kConsoleFrame)
+    {
+        const uint32_t config = T_DATA_VidConfig;
+        if (render::FilmStretched(float(PPC_LOAD_U32(config + kFrameWidth)), float(PPC_LOAD_U32(config + kFrameHeight)),
+                                  AsFloat(PPC_LOAD_U32(config + kFramePixelAspect))))
+            t_filmPicture = 0;
+    }
+    GUEST_ORIG(T_R_Cinematic_DrawLetterboxed)(ctx, base);
+    t_filmPicture = -1;
+}
+#endif
+
 GUEST_HOOK(T_R_DrawStretchPic)
 {
     if (render::Frame() != render::kConsoleFrame)
@@ -426,6 +508,18 @@ GUEST_HOOK(T_R_DrawStretchPic)
         const double height = double(PPC_LOAD_U32(config + kFrameHeight));
         const float aspect = AsFloat(PPC_LOAD_U32(config + kAspect));
         const uint32_t material = PPC_LOAD_U32(ctx.r1.u32 + kStretchPicMaterial);
+#ifdef T_R_Cinematic_DrawLetterboxed
+        if (t_filmPicture >= 0)
+        {
+            const render::Place place = render::FilmPicture(uint32_t(t_filmPicture++), float(width), float(height),
+                                                            AsFloat(PPC_LOAD_U32(config + kFramePixelAspect)));
+            ctx.f1.f64 = place.x;
+            ctx.f2.f64 = place.y;
+            ctx.f3.f64 = place.width;
+            ctx.f4.f64 = place.height;
+        }
+        else
+#endif
         if (material && ctx.f1.f64 <= 0.5 && ctx.f2.f64 <= 0.5 &&
                  ctx.f1.f64 + ctx.f3.f64 >= width - 0.5 && ctx.f2.f64 + ctx.f4.f64 >= height - 0.5 &&
                  Loaded(base, material))

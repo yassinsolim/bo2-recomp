@@ -120,6 +120,7 @@ sockets, ports -- and asks the service only for what a service does:
 | `Send`, `Broadcast`, `Receive` | unreliable datagrams, addressed by the title's own port numbers; broadcast reaches everyone who could join, never self |
 | `Advertise`, `NextJoin` | optional: system-link invitations as the title's `connect` console line |
 | `Friends`, `InviteFriend` | optional: who the friends screen lists (an account's friends, or the players heard where there is no account) and the invitation of the one chosen |
+| `LobbyCode`, `JoinCode`, `CodeState` | optional: a private lobby by a short code ([Friends and parties](#private-lobby-codes)); lan and server |
 | `Lobbies`, `SetJoinable`, `NextInvite` | optional: Xbox LIVE parties and private matches |
 | `Matchmaking`, `List`, `Search`, `SearchResults` | optional: Find Game |
 | `TitleFile` | optional: a file of the title's every player must share (the playlists) |
@@ -305,6 +306,40 @@ address", and only then did the title start, offline. Now:
   the copy. The log says "the title is offline for now; the network service is
   tried again in N s" and, when one comes up, "the network service came up N s
   into the run".
+- **An address that does not answer.** A resolver that keeps an old answer
+  gives it at every try: a player's (C0424, a Retroid Pocket 6, 7 December
+  2026) gave `mw3.yassin.app` the address the relay had left weeks before, and
+  every try of the run said "did not answer within 5 seconds". When the relay
+  has said nothing for its five seconds at the address the system's resolver
+  gave, the start tries the address the project's relay was last known at,
+  for two seconds (`runtime/online/known_address.h`): the one built in, or the
+  one the newest release notes give in a `Relay address:` line, which the
+  Android app's update check already reads and hands over as
+  `MW2_SERVER_KNOWN` ([relay.md](relay.md), when the relay moves). Nobody is
+  asked anything for it, and no other relay has one. One that answers is
+  where the run's later tries go at once, and the log says that this
+  network's resolver keeps an old address and what puts it right; the same
+  address as the one tried is a relay that is down, or a network that does
+  not reach it, and nothing more is tried. With `MW2_SERVER_PUBLIC_DNS=1` --
+  off unless set, as an outside contact of its own ([PRIVACY.md](../PRIVACY.md))
+  -- the start then asks the public resolvers (1.1.1.1, 8.8.8.8 and 9.9.9.9)
+  for the name straight over UDP (`runtime/online/dns_query.h`; two seconds
+  at most, less once all three have answered, "no such name" included; never
+  for a relay given as an address) and tries each address of theirs it has
+  not tried, for two seconds. `MW2_DEBUG_DNS=stale:<address>` makes the
+  system's lookup give that address, and `MW2_DEBUG_PUBLIC_DNS` names other
+  resolvers (`tests/online_server_test.cpp` has one of its own on the
+  loopback).
+
+  How long into the run the title started, on a Retroid Pocket Flip 2
+  (Modern Warfare 2's multiplayer, 14 December 2026), before and after:
+
+  | Case | Before | After |
+  |---|---|---|
+  | No network: a resolver that never answers (`MW2_DEBUG_DNS=hang`) | 1.0 s, offline | 1.0 s, offline |
+  | The relay down (`mw3.yassin.app:3999`, where nothing answers) | 5.0 s, offline | 5.0 s, offline: its last known address is the one that was tried |
+  | An old address (`stale:85.38.29.147`) | 5.0 s, offline for the whole run | 5.2 s, online: welcomed at 129.146.70.100 at 5.20 s |
+  | An old address while the relay is down | 5.0 s, offline | 7.0 s, offline |
 - How long the title waits for the start (`online::Settle()`, once the
   renderer is up and just before the title's own code): **the first second of
   the start, and no more, when the server's name has not been found by then**
@@ -315,20 +350,27 @@ address", and only then did the title start, offline. Now:
   (one Hello lost, a relay 400 ms away: 1.7 s in the loopback test) is a
   start that is up when the title starts, as it was before, and not one that
   comes later. That wait is bounded by the handshake's own limits -- the
-  Welcome within 5 s of the first Hello, the playlists within 5 s of the
-  Welcome -- and a second of margin: **at most 12 s into the run in the worst
-  case**, which is a relay whose name resolves and that answers the Hello and
-  then not the playlists; a relay that is down and whose name resolves holds
-  the title for the 5 s of the Welcome wait it always had (about 6 s into the
-  run). A first try that says no ends the wait at once. `MW2_DEBUG_ONLINE_WAIT_MS`
-  sets the first second (0 for no wait at all, 10 s at most).
+  Welcome within 5 s of the first Hello at the address the system's resolver
+  gave and within 2 s at the relay's last known one, the playlists within 5 s
+  of the Welcome -- and a second of margin: **at most 14 s into the run in the
+  worst case**, which is a relay whose name resolves to an old address, that
+  answers the Hello at its last known one and then not the playlists. A relay
+  that is down and whose name resolves holds the title for the 5 s of the
+  Welcome wait it always had (5.0 s into the run on the Flip 2), and for 2 s
+  more when the address it was given is not its last known one (7.0 s); with
+  `MW2_SERVER_PUBLIC_DNS=1` the public resolvers' 2 s and 2 s at each address
+  of theirs come on top, and a first try that outlasts the wait goes on
+  beside the title. A first try that says no ends the wait at once.
+  `MW2_DEBUG_ONLINE_WAIT_MS` sets the first second (0 for no wait at all,
+  10 s at most).
 - Shutdown never waits for a lookup or a try that is out: `online::Stop()`
   ends the wait between tries and the wait for the relay, the threads are
   detached, and it is called on every way out of the run (the hand-over to
   the launcher, an error return, the end).
 - Nothing on the start's own thread reads the process. The environment
-  (`MW2_SERVER`, `MW2_SERVER_PASSWORD`, `MW2_NAME`, `MW2_LAN_*`,
-  `MW2_DEBUG_DNS`), the saves folder, the profile there (`signin::First()`)
+  (`MW2_SERVER`, `MW2_SERVER_PASSWORD`, `MW2_SERVER_KNOWN`,
+  `MW2_SERVER_PUBLIC_DNS`, `MW2_NAME`, `MW2_LAN_*`, `MW2_DEBUG_DNS`,
+  `MW2_DEBUG_PUBLIC_DNS`), the saves folder, the profile there (`signin::First()`)
   and the copy of the folder this is are read once, on the thread that starts
   the run, after the working directory is settled and before Android's GPU
   start can call `setenv`, and handed to the thread (`online::Inputs()`).
@@ -374,9 +416,10 @@ Xbox LIVE needs the game started again once it is back; and the sign-in
 screen's reason (`online::WhyNotLive`) says plainly "the network is back, but
 this run started without it: Xbox LIVE needs the game started again", as does
 Black Ops III's Play Online text. `MW2_DEBUG_DNS=fail:<s>` (the lookup blocks
-`<s>` seconds and says no), `late:<s>` (blocks, then answers) and `hang`
-(never answers) put a dead resolver in the process for testing, on Windows
-and, from the game folder's `.env`, on a phone.
+`<s>` seconds and says no), `late:<s>` (blocks, then answers), `hang` (never
+answers) and `stale:<address>` (answers with an address of its own at once)
+put a dead or wrong resolver in the process for testing, on Windows and, from
+the game folder's `.env`, on a phone.
 
 ### Steam
 
@@ -832,12 +875,69 @@ app:
 
 | where | what |
 |---|---|
-| the launcher, **Bots** under **Multiplayer** | how many (0 to 17), how good, and whether all of them play against the players; the entry shows what is set (`BOTS · 6 · REGULAR`) |
+| the launcher, **Bots** under **Multiplayer** | how many (0 to 17; 0 to 11 in Advanced Warfare, Ghosts, Black Ops and Black Ops II), how good, and whether all of them play against the players; the entry shows what is set (`BOTS · 6 · REGULAR`) |
 | Settings → **Multiplayer** (a tab of its own; it was the end of the Graphics page, below Sound, which is why it was not found) | the same under the heading Bots, then, in Modern Warfare 3 only, Unlocks, Matches (map vote) and Match options |
 | in a match, the app's pause menu → **Bots in my matches** | the number, at once: it sends the host's console `bots <n>` and keeps it as the setting |
 
+A match takes as many bots as it has places left, and the game sets a match's
+places by its kind, whatever Bots says. In Modern Warfare 2 a Split Screen
+match (Split Screen → sign in → Continue → Start Match) has four places: it
+takes at most three bots with one player, two with two players, none with
+four. A match made from System Link → Create Game → Start Game has the full 18,
+so every bot asked for joins (17 at most: the host keeps a place). In the titles
+whose Bots stops at 11 (Advanced Warfare, Ghosts, Black Ops, Black Ops II) that
+is 12 with the host. Run on a Retroid Pocket Flip 2 through the game's own
+menus with Bots at 11 (case C0628, "set 11 bots, got 3"): three bots joined the
+Split Screen match and eleven the System Link one, and the console lines
+`set sv_maxclients 18` and `set party_maxplayers 18` sent in the Split Screen
+lobby changed nothing, so the game sets those four places itself when the match
+starts. For more bots than a Split Screen match takes, use System Link.
+
+When fewer bots fit than were asked for, the log says so once for the match,
+and again when a number changes (a player comes or goes, `bots <n>`):
+`bots: 11 asked for, 3 fit: this match has 4 slots and 1 of them is a player's`,
+followed by Modern Warfare 2's two numbers. Nothing is written when all of them
+fit. The log counts a line it has written before rather than writing it every
+time, so in one run of the game the first, second, fourth and eighth short
+matches write it (with `(×2)`, `(×4)`, `(×8)` after it) and the third and the
+fifth to seventh write nothing; `MW2_LOG_ALL=1` writes every one. In the
+Android app Modern Warfare 2's Bots entry says it in a sentence.
+
+| title | Split Screen match | System Link → Create Game |
+|---|---|---|
+| Modern Warfare 2 (disc version) | 4 places: 3 bots with one player (Flip 2) | 18 places: 11 bots of 11 asked for (Flip 2) |
+| Modern Warfare 3 | not tried | not tried on a phone for this; the server has 18 places (`T_SV_MAX_CLIENTS`) |
+| Call of Duty 4, World at War | not tried | not tried for this; the server has 24 places (`T_SV_MAX_CLIENTS`), the app's Bots stops at 17 |
+
+The same code serves those three (`runtime/bots.cpp`), so they write the same
+line when a match of theirs is short of places.
+
 The launcher's and the Settings' take effect the next time the game starts.
 On the PC they are `MW2_BOTS`, `MW2_BOT_SKILL` and `MW2_BOT_TEAMS` in `.env`.
+`MW2_BOT_CLASS=<1-5|random>` (and the host's console line `bots class <1-5|random>`,
+through `MW2_CONSOLE` too) makes every bot ask for the same one of the five default
+classes, in the order the class menu lists them (1 the first, `class0` or
+`assault_mp`; 5 the last, `class4` or `sniper_mp`); unset or `random`, each bot draws
+one, as before. The app has no entry for it: on Android it is a line in the multiplayer's
+`.env`, `/sdcard/Android/data/<package>/files/mp/.env` in an app that carries both titles
+(not `files/game/.env`, which takes only the driver's variables and diagnostic switches, and not
+`files/.env`, which is the campaign's; [android.md](android.md#mesa-variables-and-diagnostic-switches-from-the-game-folders-env)
+has the measured table). In Modern Warfare 2 the numbers are the menu's order, checked in a match on a
+Retroid Pocket Flip 2: 1 (Grenadier: FAMAS and SPAS-12) made all six bots answer `class0`, and a bot's FAMAS is the
+weapon in the kill feed; 4 (Scout Sniper) made them answer `class3`, and the killcam of a bot that killed the
+player shows a scoped sniper rifle. Modern Warfare 3's menu is not checked in a match yet (the numbers are the menu's order, not weapons); the
+log's `MW2_TRACE_BOTS` lines show each answer sent. The Advanced Warfare, Ghosts and
+Black Ops bots ignore it, and so does their `bots class` line.
+
+Black Ops and Black Ops II are the exception: their bots are Combat
+Training's, which their menus reach through Xbox LIVE only, so the runtime
+starts a Team Deathmatch against them itself as the multiplayer starts
+(`runtime/bo1_bots.cpp`), on the map the run names, else on Nuketown or Raid.
+With bots set, the app asks for that map first however the multiplayer is
+started (the launcher's **Multiplayer**, the app's own start when **Start the
+game when the app opens** is on, and the campaign's main menu, whose run the
+hand-over between the titles starts), and Cancel starts nothing
+(`BotsMap.kt`; bo1-recomp#7).
 
 **Unlocks** (`runtime/mw3_unlock_all.cpp`, `MW2_UNLOCK_ALL`, on by default in
 the app) are this copy's reading of its own stats: every item, title and
@@ -864,7 +964,8 @@ what differs is the title's block in `runtime/title.h` and three places in
   commands, which Modern Warfare 3's bots are given by hand every frame.
 - **Team and class.** The menus are `team_marinesopfor` and `changeclass`
   whatever the factions; the answers are `autoassign` (or the side the
-  players are not on) and `class0` to `class4`, the five default classes.
+  players are not on) and `class0` to `class4`, the five default classes, a random
+  one each unless `MW2_BOT_CLASS` pins them.
 - **The usercmd** is 0x28 bytes where Modern Warfare 3's is 0x2C: the weapon
   is a half word and the movement two bytes earlier. The buttons are the
   same.
@@ -1418,6 +1519,122 @@ and the AYN Thor; a pass is both players in the match. Nobody scored.
 Not done: a match to its end, System Link between two machines, private
 matches, two phones.
 
+
+## Black Ops II online (26 December 2026)
+
+The disc's multiplayer executable (`bo2mp`), which is Zombies too, goes online
+through a relay (`MW2_NETWORK=server`); the relay itself needs no change. The
+campaign has no online play.
+
+- **Logon.** As Black Ops, to the publisher's DemonWare lobby, on port 1022,
+  then one archive: `online_tu0_mp_<language>.wad`, or `online_tu0_zm_...` in
+  Zombies (`T_DW_WAD`, `online/demonware.cpp`). It holds the playlists, and in
+  the multiplayer the league rules, without which its menus stay shut. The
+  title hangs up when the network cannot tell it its console's number
+  (`T_MACHINE_ID`, `NetDll_XNetXnAddrToMachineId`).
+- **Find Match** asks the publisher's servers, not Live, for lobbies: the
+  session service Black Ops III uses, in an older form (service 21,
+  `T_DW_SESSIONS`), which the stand-in answers from what the relay lists.
+- **Playlists.** The multiplayer is offered the relay's list or the build's
+  (`relay/playlists_bo2.info`); Zombies always has the build's
+  (`relay/playlists_bo2_zm.info`), since a relay holds one list a title. Each
+  mode in Zombies has to belong to a map group (`supercategories`), or Public
+  Match stops in the menu's script.
+
+Seen on one Windows PC, two copies through a relay on the same machine; a pass
+is both players in the match.
+
+| Mode | Seen | Evidence |
+|---|---|---|
+| Find Match, Team Deathmatch | found, joined, both spawned on Meltdown, walked and fired; the host moved to the other copy in the lobby. The run ended before the match | `bo2-mp-match-copy1.png`, `bo2-mp-match-copy2.png` |
+| Zombies, Public Match, TranZit | found, joined, played to its end (both died in round 1), scoreboard with both, stats saved, back in the lobby | `bo2-zm-match-copy1.png`, `bo2-zm-match-copy2.png` |
+
+On a Retroid Pocket Flip 2, through the public relay: the logon, the online
+lobby (NAT open) and a custom game on Aftermath, one player, spawned.
+
+Not done: a multiplayer match to its end, a custom game with two players and
+System Link online, League Play, title update 18's build online, two players
+over the public relay, Zombies on a phone.
+
+
+## Friends and parties
+
+One friends list, one party and one set of invitations across all the games,
+kept by a server of its own (`mw2-social`) beside the relay. The relay does not
+change and knows nothing of it: the friends server only passes on the 60-byte
+session of a lobby, and the game joins it over the relay as it joins an
+accepted Xbox LIVE invitation. No match traffic goes through it.
+
+**Where it runs.** In the Android apps, while Settings, Network is on Online.
+It is on unless **Friends and parties** there is off. The address is
+`https://mw3.yassin.app/social` unless another is given under it; one a player
+types has to be `https`. Windows, Linux and the Switch have no transport for it
+yet and play as before; the private lobby codes below are in their library but
+have no screen there.
+
+**In the menu over the game**, *Friends and parties*:
+
+| | |
+|---|---|
+| friend code | the player's own; a friend adds him by it. Requests are accepted, declined, or taken back; a friend can be removed or blocked |
+| what friends do | offline, online, or the game with the map or mode, in a lobby or in a match; only friends and the members of one's party see it |
+| **Join game** | into the friend's lobby, one tap. Shown when he has one open in this game and this release |
+| party | up to eight friends; the leader invites, removes and hands over the lead. When he opens a lobby the others are taken there, except one who is in a match; *Follow the leader* turns that off for a member |
+| invitations | to a game or to a party, kept ten minutes. None is ever accepted by itself |
+
+**Who a player is.** An ECDSA P-256 key made on the phone the first time and
+kept in the app's own storage, which other apps cannot read, and out of
+backups. It is not encrypted there. This project's other games on the phone,
+signed with the same certificate, are given it, so all are one player
+(`SocialKeyProvider.kt`). The server keeps the public half. Signing in is a
+challenge signed for the server's host name, so a signature given to one server
+is of no use at another (`SocialIdentity.kt`). There is no password, and no way
+to get a lost key back.
+
+**When the server is not there** (not deployed, unreachable, busy, or it
+refuses the app) the page says so and the game is not touched: no call of the
+title waits for the server, and the relay, the friends the game itself lists
+and System Link are as they were. The app tries again after a second or a few,
+then more slowly, up to a minute between tries (`SocialClient.kt`). While the
+game is away and not kept for others it is not connected.
+
+**How it is built.** The rules and the state are one C++ object with no network
+in it, `runtime/online/social_client.h`; the platform hands it what arrived and
+sends what it asks for (Android's is `SocialClient.kt` over OkHttp).
+`service.cpp` gives it the lobby the title made joinable, whether a session was
+started and which map was asked for, and takes from it the next session to join,
+which goes the way of an accepted invitation (`kernel::AcceptInvite`). A lobby
+is only ever joined when its title and its release's number are this copy's.
+
+Limits: a session's lobby is reached through the relay the players share, so
+both must use the same one, and the server cannot tell. A player who joined
+somebody else's lobby shows as in the menus until the match starts. A run that
+never made a session (a campaign) counts as playing from its first level on,
+also after the player has gone back to its menu.
+
+### Private lobby codes
+
+*Private lobby code* works with no friends server, on a relay or a WiFi
+network: the host opens a private match or a party lobby, reads out
+`XXXX-XXXX`, and another player of the same game and release types it. The code
+never travels: the question and the answer each carry a proof made with it
+(`lobby_code.h`). *Make a new code* ends the old one. Not on Steam.
+
+### Two devices
+
+26 December 2026, Call of Duty 4 multiplayer on a Retroid Pocket Flip 2 and an
+AYN Thor on two continents, through `mw3.yassin.app` for both the relay and the
+friends server. The host was the Flip 2 each time.
+
+| | |
+|---|---|
+| **Join game** on the friend's page | both in the private lobby, then both on Backlot, on each other's scoreboard at the same clock |
+| party | the Thor, left in its attract film, followed the leader to his party and then to his match lobby |
+| private lobby code | typed on the Thor, both in the lobby |
+
+In the party run the game took the Thor to the match lobby by its own party and
+ours asked for the same lobby again 22 ms later; it stayed in it. Not run: an
+invitation to a game, another title.
 
 ## Switches
 

@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <optional>
 
+#include "scene_share.h"
+
 namespace render
 {
     struct Size
@@ -24,6 +26,15 @@ namespace render
 #if defined(BO3_TITLE) || defined(BO2_TITLE)
     // Black Ops III's scene is as tall as its frame and 880 wide.
     constexpr Size kConsoleScene{ 880, 720 };
+#elif defined(BO1_TITLE)
+    // Black Ops' scene is 8 rows taller: each of the three functions that
+    // fill its video sizes gives a 1024x608 scene in the 1280x720 frame, and
+    // its graded scene is a 1040x608 surface (docs/BO1-BRINGUP.md). The
+    // renderer takes a share of these rows for the part of the scene a frame
+    // draws (scene_share.h, renderer_scene.cpp): with 600 here the game's 608
+    // rows went 8 rows' share past that part, and the resolve stretched the
+    // part alone over all 608 (tests/scene_rows_test.cpp).
+    constexpr Size kConsoleScene{ 1024, 608 };
 #else
     constexpr Size kConsoleScene{ 1024, 600 };
 #endif
@@ -79,6 +90,47 @@ namespace render
                scene.height <= most.height && scene.width % 16 == 0 && scene.height % 2 == 0;
     }
 
+    // The scene a title that keeps no frame of its own beside a scene of the
+    // frame's size is given in place of that one, where the scene is drawn
+    // at a share of its size (render_size.cpp, MW2_FRAME_APART): 16 pixels
+    // narrower than the frame and of its shape, as near as a whole number of
+    // 2 rows comes, so that the title makes the two apart and the share is
+    // the scene's alone. 944x530 under a small chip's 960x540 frame: there
+    // the scene's surfaces stay as wide as the frame's in EDRAM tiles (12).
+    // Under another frame they may be a tile narrower (880 under 896: 11
+    // against 12), and the scene is then told from the frame by its pitch.
+    constexpr Size SceneApart(Size frame)
+    {
+        const uint32_t width = frame.width - 16;
+        return { width, width * frame.height / frame.width / 2 * 2 };
+    }
+
+    // What a run is started with, as far as it decides whether such a title
+    // is given the scene apart (render_size.cpp reads it from the build and
+    // the environment).
+    struct ApartRun
+    {
+        bool keepsNoFrame = false;  // the title is one that keeps no frame beside a scene of its size: Call of Duty 4
+        bool asked = true;          // MW2_FRAME_APART (unset is 1)
+        bool bySamples = true;      // MW2_SCENE_BY_SAMPLES (unset is 1): the scene as wide as the frame takes a share
+        bool larger = false;        // MW2_SCALE above 1, which takes no share
+        bool follows = false;       // the scene follows the load (MW2_SCENE_DYNAMIC, or what the device sustains)
+        uint32_t share = 0;         // MW2_SCENE_SHARE's percent, 0 for none
+        uint64_t ceiling = 0;       // MW2_SCENE_CEILING's percent, 0 for none
+    };
+
+    // The scene the title is given for the one asked for: the scene apart
+    // where the title keeps no frame of its own, the scene asked for is the
+    // frame's size and the run draws it smaller at any time
+    // (scene_share::DrawsSmaller); the scene asked for everywhere else.
+    inline Size SceneGiven(Size scene, Size frame, const ApartRun& run)
+    {
+        if (!run.keepsNoFrame || scene != frame || !run.asked || !run.bySamples || run.larger ||
+            !scene_share::DrawsSmaller(run.follows, run.share, run.ceiling))
+            return scene;
+        return SceneApart(frame);
+    }
+
     // The scene an Adreno 6xx under Android starts Modern Warfare 2 with
     // (render_size.cpp): two thirds of the console's pixels, its shape.
     constexpr Size kAdreno6Scene{ 832, 480 };
@@ -95,6 +147,43 @@ namespace render
     // widescreen when it is, and the title takes its 4:3 layout when not, as
     // on a console set to a 4:3 TV.
     constexpr bool Widescreen(Size frame) { return frame.width * 3 > frame.height * 4; }
+
+    // A film (the logos, a mission's loading film, a cutscene) is made for the
+    // console's 16:9 screen. The title draws one as three pictures, in this
+    // order: a black bar, the other black bar, the film. It works their places
+    // out for a frame no wider than 16:9 alone -- the bars above and below --
+    // so over a wider frame (Ultrawide) its bars have no height and the film
+    // is pulled out to the frame's sides. FilmStretched is whether a frame is
+    // such a one, and FilmPicture the place of each of the three pictures on
+    // it: the film as tall as the frame, in its own shape, in the middle, and
+    // a bar at each side. The bars are whole pixels wide, so nothing shows
+    // between a bar and the film. pixelAspect is how wide a pixel of the
+    // frame is for its height.
+    constexpr float kConsoleAspect = 16.0f / 9.0f;
+
+    struct Place
+    {
+        float x = 0.0f;
+        float y = 0.0f;
+        float width = 0.0f;
+        float height = 0.0f;
+    };
+
+    constexpr bool FilmStretched(float width, float height, float pixelAspect)
+    {
+        return pixelAspect > 0.0f && height >= 1.0f && width * pixelAspect - height * kConsoleAspect >= 2.0f * pixelAspect;
+    }
+
+    constexpr Place FilmPicture(uint32_t picture, float width, float height, float pixelAspect)
+    {
+        const float bar = float(uint32_t((width - height * kConsoleAspect / pixelAspect) * 0.5f));
+        switch (picture)
+        {
+        case 0: return { 0.0f, 0.0f, bar, height };
+        case 1: return { width - bar, 0.0f, bar, height };
+        default: return { bar, 0.0f, width - 2.0f * bar, height };
+        }
+    }
 
     // Whether the player chose the 4:3 picture (MW2_PICTURE_43=1, the app's
     // Picture shape): the video mode then tells the title the TV is not

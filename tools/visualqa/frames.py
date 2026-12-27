@@ -14,6 +14,8 @@ import re
 import cv2
 import numpy as np
 
+import solid
+
 # The picture is measured at this size. A quarter of 1920x1080 keeps a
 # 32 pixel block eight pixels wide and averages the encoder's noise away.
 SMALL = (480, 270)
@@ -85,6 +87,29 @@ def video_frames(path):
     capture.release()
 
 
+def frames_at(path, seconds):
+    """The first frame of a recording shown at or after each of these seconds of it, in their order; a second
+    past the recording's end gives none. The frames between are passed over without being decoded."""
+    capture = cv2.VideoCapture(str(path))
+    if not capture.isOpened():
+        raise OSError(f"cannot read the recording {path}")
+    wanted, found, index = sorted(seconds), [], 0
+    rate = capture.get(cv2.CAP_PROP_FPS) or 60.0
+    while len(found) < len(wanted):
+        at = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+        if not capture.grab():
+            break
+        if index and at <= 0:
+            at = index / rate
+        if at >= wanted[len(found)]:
+            taken, picture = capture.retrieve()
+            if taken:
+                found.append(Frame(index, at, picture))
+        index += 1
+    capture.release()
+    return found
+
+
 _DUMP_NUMBER = re.compile(r"(\d+)(?=\D*$)")
 _FINISHED_FRAME = re.compile(r"^frame_\d+$")
 
@@ -150,6 +175,15 @@ class Measurements:
     flash_wide: np.ndarray    # that patch's width and height as fractions of the frame's
     flash_high: np.ndarray
     flash_lit: np.ndarray     # 1 where the patch is brighter than in both neighbours, 0 where it is darker
+    # A patch that turned pure black or pure white in this frame and was the picture again some frames later
+    # (solid.py), the largest one that came in it; 0 where none did.
+    solid: np.ndarray         # its share of what is looked at
+    solid_frames: np.ndarray  # how many different frames it lasted
+    solid_x: np.ndarray       # its middle, as fractions of the frame
+    solid_y: np.ndarray
+    solid_wide: np.ndarray    # its width and height as fractions of the frame's
+    solid_high: np.ndarray
+    solid_lit: np.ndarray     # 1 where it was white, 0 where it was black
     blocks: np.ndarray        # rectangles of one size standing out from their surround
     blocks_regular: np.ndarray  # how nearly they stand on one lattice, 0-1
     blocks_side: np.ndarray   # their side in pixels of a frame 1920 wide
@@ -474,6 +508,7 @@ def measure(frames, mask="hud", progress=None):
     size = (0, 0)
     # The frame before as the block check reads it, to say how far this frame's blocks moved.
     block_before = None
+    patches = solid.SolidPatches(seen)
     for row, frame in enumerate(frames):
         picture = frame.picture
         size = (picture.shape[1], picture.shape[0])
@@ -495,7 +530,7 @@ def measure(frames, mask="hud", progress=None):
         rows["white"].append(float((values > 235).mean()))
         rows["darkest"].append(float(np.percentile(values, 5)))
         rows["spread"].append(float(values.std()))
-        for name in FLASH_ROWS:
+        for name in FLASH_ROWS + solid.ROWS:
             rows[name].append(0.0)
         if last is None:
             change, moved = 0.0, 0.0
@@ -513,6 +548,10 @@ def measure(frames, mask="hud", progress=None):
                 found = flash(earlier, last, small, seen)
                 for name, value in zip(FLASH_ROWS, found):
                     rows[name][last_row] = value
+            for patch, facts in patches.feed(row, frame.seconds, small_colour, small):
+                if solid.faulty(facts) and patch.share > rows["solid"][patch.row]:
+                    for name, value in zip(solid.ROWS, solid.values(patch, facts)):
+                        rows[name][patch.row] = value
             earlier, last, last_row = last, small, row
         block_grey = block_picture(picture)
         number, regular, side, lattice = block_lattice(block_grey, block_keep)

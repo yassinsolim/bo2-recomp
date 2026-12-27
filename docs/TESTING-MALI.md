@@ -66,7 +66,7 @@ These lines of the log are what gets read first, so check they are there:
 
 Each of these is one line in a file named `.env` in the game folder
 (`Android/data/<the app>/files/game/.env`, made with any file manager), or a
-setting in the app. Only the driver's variables and the diagnostic and experiment switches are taken from that file
+setting in the app. Only the driver's variables and the diagnostic and experiment switches are taken from that file; any other `MW2_` switch goes in the title's home `.env` (`files/.env` for the campaign, `files/mp/.env` for the multiplayer)
 ([android.md](android.md#mesa-variables-and-diagnostic-switches-from-the-game-folders-env)), and the log's
 `settings: the game folder's .env gave the run ...` line says which were. Try one at a time and send the log of each run.
 
@@ -78,7 +78,7 @@ setting in the app. Only the driver's variables and the diagnostic and experimen
 | `MW2_NO_SHADOW=1` | no shadow of guest memory behind the arena: half a gigabyte less, and the path every Adreno phone runs. Only a phone of more than 6 GB with a driver from r44 on has the shadow at all |
 | `MW2_FORCE_BC_DECOMPRESS=1` | BC textures decoded by the runtime even where the driver says it samples them (some r54 and later drivers do) |
 | Settings → **Keep pipeline cache between runs** (`MW2_PERSIST_PIPELINE_CACHE=1`) | keeps the driver's pipeline cache between runs under a Mali driver older than r38 too; from r38 on it is kept anyway (`MW2_PERSIST_PIPELINE_CACHE=0` refuses it there). A run that crashes at start right after one that compiled shaders: **Clear shader cache** in Settings, and say so in the report |
-| Settings → **Smooth edges (multisampling)** off | the default; turn it on only to test it |
+| Settings → **Anti-aliasing** at Off | the default; move it only to test it |
 
 A first run that stutters while a level loads is shaders compiling, not a
 fault. A second run that stutters the same way is worth reporting: the log's

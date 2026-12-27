@@ -58,6 +58,7 @@
 #include "title.h"
 #include "bots.h"
 #include "bot_slot.h"
+#include "bot_class.h"
 #include "diagnostics.h"
 #include "env.h"
 #include "log.h"
@@ -144,6 +145,7 @@ namespace
     {
         std::atomic<int> count;
         std::atomic<int> skill;
+        std::atomic<int> defaultClass;  // the one default class every bot asks for, or bots::kAnyClass
         bool against;           // every bot on the side the players are not on
 
         Settings()
@@ -152,9 +154,12 @@ namespace
             skill = int(std::min<uint64_t>(env::Number("MW2_BOT_SKILL", 1), 3));
             const char* teams = env::Text("MW2_BOT_TEAMS");
             against = teams && (!strcasecmp(teams, "against") || !strcmp(teams, "1"));
+            defaultClass = bots::ParseClass(env::Text("MW2_BOT_CLASS"), bots::kAnyClass);
             if (count > 0)
                 LOGI("bots: MW2_BOTS: %d in the matches this copy hosts, %s, %s", count.load(),
                      kSkills[skill].name, against ? "against the players" : "filling both teams");
+            if (count > 0 && defaultClass >= 0)
+                LOGI("bots: MW2_BOT_CLASS: every bot asks for default class %d of 5", defaultClass.load() + 1);
         }
     };
     Settings& Wanted()
@@ -232,6 +237,8 @@ namespace
     uint16_t g_nextPort = 1;
     int g_teamMenu = -1, g_classMenu = -1;
     bool g_menusRead = false;
+    struct Room { int asked, fit, slots; };
+    Room g_roomSaid = {};           // what the last "fewer fit" line of this level said; zeros: none, or all fit since
     std::minstd_rand g_random{ 0x5EED };
 
     int Random(int low, int high)
@@ -619,9 +626,11 @@ namespace
             std::snprintf(line, sizeof line, "mr %u %d %s", serverId, g_teamMenu, team);
         } else {
 #if defined(COD4_TITLE) || defined(WAW_TITLE)
-            std::snprintf(line, sizeof line, "mr %u %d %s", serverId, g_classMenu, kClasses[Random(0, 4)]);
+            std::snprintf(line, sizeof line, "mr %u %d %s", serverId, g_classMenu,
+                          kClasses[bots::ChooseClass(Wanted().defaultClass, Random(0, 4))]);
 #else
-            std::snprintf(line, sizeof line, "mr %u %d class%d", serverId, g_classMenu, Random(0, 4));
+            std::snprintf(line, sizeof line, "mr %u %d class%d", serverId, g_classMenu,
+                          bots::ChooseClass(Wanted().defaultClass, Random(0, 4)));
 #endif
         }
         if (Traced()) LOGI("bots: %s answers \"%s\" (team %u, session %u)", Name(slot), line,
@@ -984,6 +993,7 @@ namespace
             g_levelStart = time;
             g_nextAdd = 0;
             g_menusRead = false;
+            g_roomSaid = {};
             for (Bot& bot : g_bots) bot = {};
         }
         g_lastTime = time;
@@ -999,7 +1009,18 @@ namespace
         }
 
         // A player always has a slot: the bots give way.
-        const int wanted = std::min(Wanted().count.load(), count - players);
+        const int asked = Wanted().count.load();
+        const int wanted = std::min(asked, count - players);
+        // A match with fewer slots than that says so once, and again when a number changes (a player
+        // comes or goes, `bots <n>`). The game sets the slots by the kind of match, whatever was asked.
+        if (wanted >= asked) {
+            g_roomSaid = {};
+        } else if (settled && (g_roomSaid.asked != asked || g_roomSaid.fit != wanted || g_roomSaid.slots != count)) {
+            g_roomSaid = {asked, wanted, count};
+            LOGW("bots: %d asked for, %d fit: this match has %d slots and %d of them %s a player's (the game sets a match's slots by its kind: "
+                 "Modern Warfare 2 gives a Split Screen match 4 and one made from System Link, Create Game 18)",
+                 asked, wanted, count, players, players == 1 ? "is" : "are");
+        }
         if (bots > wanted && highestBot >= 0) {
             Drop(highestBot, "fewer bots are wanted");
         } else if (bots < wanted && freeSlot >= 0 && settled && time >= g_nextAdd) {
@@ -1036,6 +1057,10 @@ bool bots::ConsoleLine(const char* text)
     Settings& settings = Wanted();
     if (!strncasecmp(rest, "skill", 5)) {
         settings.skill = std::clamp(int(std::strtol(rest + 5, nullptr, 10)), 0, 3);
+    } else if (bots::IsClassLine(rest)) {
+        // `bots class <1-5|random>`: the default class every bot asks for from
+        // its next class menu on; an answer that is none leaves it as it was.
+        settings.defaultClass = bots::ParseClass(rest + 5, settings.defaultClass.load());
     } else if (*rest == '+') {
         settings.count = std::min(settings.count.load() + 1, kMostBots);
     } else if (*rest == '-') {
@@ -1043,7 +1068,12 @@ bool bots::ConsoleLine(const char* text)
     } else if (*rest >= '0' && *rest <= '9') {
         settings.count = std::clamp(int(std::strtol(rest, nullptr, 10)), 0, kMostBots);
     }
-    LOGI("bots: %d wanted, %s", settings.count.load(), kSkills[settings.skill.load()].name);
+    const int pinned = settings.defaultClass.load();
+    if (pinned >= 0)
+        LOGI("bots: %d wanted, %s, all in default class %d of 5", settings.count.load(), kSkills[settings.skill.load()].name,
+             pinned + 1);
+    else
+        LOGI("bots: %d wanted, %s", settings.count.load(), kSkills[settings.skill.load()].name);
     return true;
 }
 

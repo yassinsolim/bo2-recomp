@@ -26,6 +26,7 @@
     <string name="check_updates">CHECK FOR UPDATES</string>
     <string name="quit_launcher">QUIT</string>
     <string name="up_to_date">This is the newest version.</string>
+    <string name="update_check_failed">The releases could not be reached, so it is not known whether a newer version is out. Check the connection and try again later.</string>
     <!-- The launcher's card before an entry is chosen: what the app is. -->
     <string name="detail_default_text">This app contains no game. It plays your own copy, built on this device from the disc you own. Tap an entry to open it.</string>
     <string name="launch_other">Launch %1$s</string>
@@ -43,6 +44,7 @@
     <string name="entry_bots">BOTS · %1$d · %2$s</string>
     <string name="bots_title">Bots</string>
     <string name="bots_detail">Computer players for multiplayer. They join the matches this device hosts: System Link, Create Game, or a private match. They do nothing in a match somebody else hosts. Choose how many and how good here, then start Multiplayer.</string>
+    <string name="bots_detail_split">A Split Screen match holds four players in all, so at most three bots join one; use System Link for more.</string>
     <string name="bots_more">More in Settings</string>
     <string name="status_update_needed">The game needs its title update and Compatibility Pack before it can be played: add them with Add DLC.</string>
 
@@ -125,14 +127,21 @@
     <string name="dlc_cancelled">Stopped before it was finished.</string>
     <string name="dlc_remove">Remove</string>
     <string name="dlc_remove_ask">Remove this package from the phone (%1$.2f GB)? Your copy on the console is not touched.</string>
-    <string name="dlc_check_damaged">%1$s is damaged: copy it again from your console.</string>
+    <string name="dlc_check_damaged">%1$s is damaged: its header is not what its own checksum says (a copy that broke, or a file that was changed). If the same file is refused again, the file itself is at fault: make a new copy from your console.</string>
+    <string name="dlc_check_block_source">%1$s is damaged: a block of it is not what its hash says (a copy that broke, or a file that was changed). It was not added. If the same file is refused again, the file itself is at fault: make a new copy from your console.</string>
     <string name="dlc_check_incomplete">%1$s is incomplete: copy it again from your console.</string>
     <string name="dlc_check_other_game">%1$s is for another game (%2$s), not this one.</string>
     <string name="dlc_check_other_kind">%1$s is not a map pack or title update of this game.</string>
     <string name="dlc_check_wrong_update">%1$s is title update %2$d, but this app needs title update %3$d (the file named %4$s).</string>
+    <string name="dlc_check_older_update">%1$s is an older Black Ops III title update: %2$s bytes, often labelled Title Update %3$d. Every update of the game has the same file name, so the name does not tell them apart. This app needs the newest one: the file named %4$s that is exactly %5$s bytes.</string>
     <string name="dlc_check_unneeded_update">%1$s is a title update. This game needs none: it plays the disc as it is, so leave the update out.</string>
     <string name="dlc_check_not_a_package">%1$s is not a package from a console\'s hard disk.</string>
+    <string name="dlc_check_unreadable">%1$s could not be read. Add it again.</string>
     <string name="dlc_check_twice">%1$s is here twice; the newer copy is used.</string>
+    <string name="dlc_check_block">%1$s is damaged: a block of it is not what its hash says (a copy that broke, or a file that was changed). Add it again from your console: the damaged copy is replaced.</string>
+    <string name="dlc_checking">Checking the packages against their hashes in the background…</string>
+    <string name="dlc_checked">Checked: every block of every package here is what its hash says.</string>
+    <string name="dlc_repaired">Replaced a damaged copy of: %1$s.</string>
     <string name="dlc_unusable">%1$s is listed but could not be used: %2$s. Copy it again from your console.</string>
     <string name="dlc_unusable_table">its file table cannot be read</string>
     <string name="dlc_unusable_file">%1$s ends past the end of the package</string>
@@ -213,7 +222,7 @@
     <string name="resolution">Resolution scale: %1$d%%</string>
     <string name="resolution_hint">The share of the screen\'s pixels the picture is made at; the screen enlarges it. 60 to 75% is close to the console\'s own picture.</string>
     <string name="resolution_mali">Resolution scale (3D scene): %1$d%%</string>
-    <string name="resolution_hint_mali">On this graphics chip (a Mali) this sizes the 3D scene and not the whole picture: the most of its width the scene is drawn at. Until you move the slider the scene is drawn as before: whole, smaller only while the graphics chip is late. Lower values start it smaller, down to 35%. The menus and the HUD stay sharp. Needs the game restarted.</string>
+    <string name="resolution_hint_mali">On this graphics chip (a Mali) this sizes the 3D scene and not the whole picture: the most of its width the scene is drawn at. Until you move the slider the scene is drawn as before: whole, smaller only while the graphics chip is late. Lower values start it smaller, down to 35%. Needs the game restarted.</string>
     <string name="render_scale">Render multiplier: %1$dx</string>
     <string name="render_scale_hint">Draws everything two or three times wider and taller than the console did, for sharper edges, at two to four times the graphics chip\'s work. Needs the game restarted.</string>
     <string name="scene">Dynamic resolution: %1$s</string>
@@ -230,7 +239,14 @@
     <string name="reset_graphics">Reset to automatic</string>
     <string name="reset_graphics_hint">Puts everything on this page back as a newly installed app has it, and the preset to Automatic.</string>
     <string name="reset_graphics_done">These settings are automatic again.</string>
-    <string name="msaa">Smooth edges (multisampling)</string>
+    <string name="anti_aliasing">Anti-aliasing: %1$s</string>
+    <string name="anti_aliasing_hint">Smooths jagged edges. FXAA filters the finished picture: cheap, but thin strokes of small game text lose parts. 2x and 4x are multisampling, the game\'s own way (the console drew at 2x): cleaner, but heavy on a phone\'s graphics chip. They are offered once a game has run on this phone, and only those its chip can draw: many Mali have no 2x, and their 4x can cost most of the frame rate. World at War has them on a Qualcomm Adreno only: it drew black with them on a Mali. Needs the game restarted.</string>
+    <string-array name="anti_aliasing_choices">
+        <item>Off</item>
+        <item>FXAA</item>
+        <item>2x</item>
+        <item>4x</item>
+    </string-array>
     <string name="uclamp">Scheduler frequency clamp (uClamp)</string>
     <string name="uclamp_hint">Keeps the game thread\'s CPU frequency up instead of letting the scheduler drop it when it expects idle. Helps hold a steady 30 or 60 fps. Off by default; on devices with a kernel that lacks it, the runtime ignores this and the game runs normally.</string>
     <string name="detail">Detail at distance: %1$s</string>
@@ -266,6 +282,8 @@
     <string name="screen_4_3_fit">4:3, fit to screen</string>
     <string name="screen_4_3_fill">4:3, fill screen</string>
     <string name="screen_hint">How the game\'s picture is shown on your screen. Fit keeps its shape and adds black bars where the shapes differ; fill stretches it to the edges. 16:9 is the console\'s picture. 4:3 is the game\'s own 4:3 mode: its menus, HUD and field of view are laid out for a 4:3 screen. The shape takes effect the next time the game starts; filling resizes at once.</string>
+    <string name="screen_ultrawide">Ultrawide, the screen\'s shape</string>
+    <string name="screen_ultrawide_hint">Ultrawide draws the picture in this screen\'s own shape: a wider view, with nothing stretched.</string>
     <string name="menu_screen">Screen</string>
     <string name="depth_of_field">Depth of field: %1$s</string>
     <string name="depth_of_field_hint">The game\'s blur of what is out of focus, such as what is near you when you aim down a sight. Off takes it away: a millisecond or two of the graphics chip\'s time a frame where a scene uses it, and a sharper picture.</string>
@@ -277,6 +295,14 @@
     <string name="sharpening_hint">Sharpens the picture as it is enlarged to the screen, which gives back some of the detail the enlarging blurs; 80 to 100% is nearest a picture drawn at the screen\'s own size. The game is then shown at the screen\'s full resolution whatever the resolution scale says. It costs a third to half a millisecond of the graphics chip\'s time a frame: a few frames a second where the chip is already at its limit.</string>
     <string name="show_stats">Show the performance counter</string>
     <string name="show_stats_hint">A small line in the top corner of the game: frames a second, the time a frame takes, and whether the frame-rate limit, the graphics chip or the processor is what holds the frame rate where it is. Tap it for more. It can also be turned on and off in the game\'s menu.</string>
+    <string name="stats_place">Counter position</string>
+    <string name="stats_place_top_left">Top left</string>
+    <string name="stats_place_top_center">Top center</string>
+    <string name="stats_place_top_right">Top right</string>
+    <string name="stats_place_bottom_left">Bottom left</string>
+    <string name="stats_place_bottom_center">Bottom center</string>
+    <string name="stats_place_bottom_right">Bottom right</string>
+    <string name="stats_place_hint">Where the performance counter sits on the screen. It keeps clear of a camera cut-out and, at the top right, of the Menu button. The other places can lie over on-screen buttons: move those with Edit controls.</string>
     <!-- the counter over the game (GameActivity.limitText): what holds the frame rate where it is -->
     <string name="counter_at_limit">held by the limit</string>
     <string name="counter_chip">held by the graphics chip</string>
@@ -299,6 +325,8 @@
     <string name="touch_controls_hint">Off is for playing with a controller, and stays off until it is turned on again: here, or in the game\'s menu, which Select and Start together open on a controller and the Menu button at the top right opens by touch.</string>
     <string name="use_gamepad">Use a physical controller</string>
     <string name="gamepad_hint">Turn this off to ignore controllers entirely. Some phones report an accessory, or their own sensors, as a gamepad with a stick that is not centred, which makes the character walk on its own.</string>
+    <string name="swap_face_buttons">Swap A/B and X/Y on controllers</string>
+    <string name="swap_face_buttons_hint">For controllers lettered the Nintendo way. The button your controller sends as A works as B and B as A, X as Y and Y as X, in the game and in this app\'s menus. The game\'s own button prompts are not redrawn: a prompt that shows A is now pressed with the button that was B.</string>
     <string name="vibration">Vibration</string>
     <string name="invert_horizontal">Invert looking left and right</string>
     <string name="invert_vertical">Invert looking up and down</string>
@@ -320,6 +348,9 @@
     <string name="floating_stick_hint">The movement stick appears where your left thumb first touches the left side of the screen, and follows it, instead of sitting in one place.</string>
     <string name="auto_sprint">Auto-sprint</string>
     <string name="auto_sprint_hint">Hold the movement stick at its edge for a moment and sprint (the left stick click) is pressed for you; pull back and it is let go.</string>
+    <string name="look_sprint">Double-tap the look area to sprint</string>
+    <string name="look_sprint_hint">Tap the look area twice quickly and sprint (the left stick click) is pressed for you. The second touch still turns the view as usual, and the sprint button keeps working. It does nothing while “Tap the look area to fire” is on: a tap there fires instead.</string>
+    <string name="look_sprint_unavailable">Not used while “Tap the look area to fire” is on</string>
     <string name="gyro_aiming">Gyroscope aiming</string>
     <string name="gyro_label">Gyroscope aiming: %1$s</string>
     <string-array name="gyro_choices">
@@ -331,6 +362,8 @@
     <string name="gyro_sensitivity">Gyroscope sensitivity: %1$.2f×</string>
     <string name="invert_gyro_horizontal">Gyroscope: invert looking left and right</string>
     <string name="invert_gyro_hint">Turns only the gyroscope\'s left and right round, on top of the two switches above (which turn a finger and the gyroscope together). For a console whose gyroscope turns the view the wrong way sideways: turn the console to the right and the view goes left while up and down are right, as on the Retroid Pocket Flip 2. Off by default.</string>
+    <string name="invert_gyro_vertical">Gyroscope: invert looking up and down</string>
+    <string name="invert_gyro_vertical_hint">Turns only the gyroscope\'s up and down round, on top of Invert looking up and down above (which turns a finger and the gyroscope together). If the view goes the wrong way when you tip the phone but a swipe goes the right way, turn this on. The game\'s own Invert option reaches neither the gyroscope nor a finger. Off by default.</string>
     <string name="gyro_missing">This device has no gyroscope the app can read.</string>
     <string name="edit_controls_where">The on-screen pad is edited in the game: pause and choose “Edit controls”.</string>
     <string name="forget_install">Forget the installed files</string>
@@ -449,6 +482,79 @@
     <string name="invite_needs_lobby">Open a private match or party lobby first, then invite.</string>
     <string name="join_game">Join network game</string>
     <string name="no_peers">Nobody to join yet: through a server, the host of a private match must invite you first.</string>
+
+    <!-- friends and parties (SocialPages.kt); %1$s is a player's name unless said otherwise -->
+    <string name="social_title">Friends and parties</string>
+    <string name="social_hint">Friends, parties and invitations across these games, in the menu over the game. The server knows you by a key kept on this device, your player name, your friends and what you are playing, which only your friends and your party see. Without it the games play online as before. Takes effect the next time the game starts.</string>
+    <string name="social_address">Friends server address</string>
+    <string name="social_address_hint">Left empty, it is the project\u2019s own. Another must be reached by https.</string>
+    <string name="social_address_wrong">This is no https address.</string>
+    <string name="social_connecting">Not connected</string>
+    <string name="social_unreachable">The friends server does not answer. The game plays online without it.</string>
+    <string name="social_refused">The friends server does not accept this version of the app.</string>
+    <string name="social_busy">The friends server is busy. Try again in a minute.</string>
+    <string name="social_your_code">Your friend code: a friend adds you by it</string>
+    <string name="social_no_friends">No friends yet. Give a friend your code, or add him by his.</string>
+    <string name="social_add">Add a friend</string>
+    <string name="social_add_ask">Your friend\u2019s code, from this page in his game.</string>
+    <string name="social_asked">Friend request sent.</string>
+    <string name="social_waiting">Friend request not answered yet</string>
+    <string name="social_take_back">Take the request back</string>
+    <string name="social_asks">%1$s wants to be your friend</string>
+    <string name="social_now_friends">%1$s is now your friend</string>
+    <string name="social_accept">Accept</string>
+    <string name="social_decline">Decline</string>
+    <string name="social_remove">Remove friend</string>
+    <string name="social_block">Block</string>
+    <string name="social_blocked">Blocked players</string>
+    <string name="social_unblock">Unblock %1$s</string>
+    <string name="social_offline">Offline</string>
+    <string name="social_online">Online</string>
+    <!-- %1$s is a game's name -->
+    <string name="social_in_lobby">%1$s, in a lobby</string>
+    <!-- %1$s is a game's name -->
+    <string name="social_in_match">%1$s, in a match</string>
+    <string name="social_another_game">Another game</string>
+    <string name="social_join">Join game</string>
+    <string name="social_joining">Joining %1$s\u2026</string>
+    <string name="social_other_release">This lobby runs another version of the app: update both to play together.</string>
+    <string name="social_invite_game">Invite to my game</string>
+    <string name="social_invite_party">Invite to my party</string>
+    <string name="social_inviting">Inviting %1$s</string>
+    <string name="social_invites_game">%1$s invites you to a game</string>
+    <string name="social_invites_party">%1$s invites you to a party</string>
+    <!-- %1$s is a game's name -->
+    <string name="social_needs_game">This invitation is for %1$s. Start it in the same version of the app to accept.</string>
+    <string name="social_party">Party</string>
+    <string name="social_party_create">Start a party</string>
+    <string name="social_party_invite">Invite a friend</string>
+    <string name="social_party_leave">Leave the party</string>
+    <string name="social_party_hint">A party stays together: when its leader opens a lobby, everyone in the same game follows him there.</string>
+    <string name="social_nobody_online">No other friend is online.</string>
+    <string name="social_leader">Leader</string>
+    <string name="social_join_leader">Join the leader\u2019s game</string>
+    <string name="social_follow">Follow the leader</string>
+    <string name="social_following">Following %1$s to the next lobby</string>
+    <string name="social_promote">Make leader</string>
+    <string name="social_kick">Remove from the party</string>
+    <string name="social_kicked">You were removed from the party.</string>
+    <string name="social_no_such_player">No player has this code.</string>
+    <string name="social_yourself">This is your own code.</string>
+    <string name="social_party_full">The party is full.</string>
+    <string name="social_in_party">You are already in a party: leave it first.</string>
+    <string name="social_list_full">There is no room for another friend or request.</string>
+    <string name="social_not_now">This cannot be done right now.</string>
+    <string name="social_failed">The friends server refused this.</string>
+    <string name="lobby_code">Private lobby code</string>
+    <string name="lobby_code_yours">My lobby</string>
+    <string name="lobby_code_join">Join with a code</string>
+    <string name="lobby_code_ask">The code of the lobby, from this page in its host\u2019s game.</string>
+    <string name="lobby_code_new">Make a new code</string>
+    <string name="lobby_code_hint">Open a private match or a party lobby in the game, then tell others this code. They need the same game and the same server or WiFi network.</string>
+    <string name="lobby_code_wrong">This is no code of another player\u2019s lobby.</string>
+    <string name="lobby_code_looking">Looking for the lobby\u2026</string>
+    <string name="lobby_code_found">Lobby found: joining.</string>
+    <string name="lobby_code_not_found">Nobody has a lobby open with this code.</string>
     <string name="max_rank">Max rank 70</string>
     <string name="unlock_all">Unlock everything</string>
     <string name="prestige_up">Prestige +1</string>
@@ -462,6 +568,8 @@
     <string name="update_download">Download &amp; install</string>
     <string name="update_downloading">Downloading update…</string>
     <string name="update_failed">The download failed. Open the release page instead.</string>
+    <string name="update_incomplete">The update did not download completely (%1$d of %2$d bytes), so it was not opened. Try again, or open the release page instead.</string>
+    <string name="update_permission_denied">The update cannot be downloaded until this app is allowed to install apps. Turn on \"Install unknown apps\" for it in the system settings, then start the update again, or open the release page instead.</string>
     <string name="open_page">Release page</string>
     <string name="skip_version">Skip this version</string>
 
@@ -506,8 +614,8 @@
     <string name="menu_auto">Auto</string>
     <string name="menu_megabytes">%1$d MB</string>
     <string name="menu_stats">Performance counter</string>
-    <string name="menu_fill_screen">Fill the screen</string>
     <string name="menu_render_scale">Render multiplier</string>
+    <string name="menu_anti_aliasing">Anti-aliasing</string>
     <string name="menu_preset">Preset</string>
     <string name="menu_scene">Dynamic resolution</string>
     <string-array name="menu_scene_choices">
@@ -626,7 +734,6 @@
     <string name="reset_all">Reset all</string>
     <string name="reset_all_explained">Every control goes back where it started, at its original size.</string>
     <string name="persist_pipeline">Keep pipeline cache between runs (experimental)</string>
-    <string name="fill_screen">Fill screen (stretch to the edges)</string>
     <string name="state_on">On</string>
     <string name="state_off">Off</string>
 
@@ -660,6 +767,7 @@
     <string name="build_name_update_campaign">campaign with your title update</string>
     <string name="build_update_missing">The title update is no longer in the DLC folder: add it again in Add DLC.</string>
     <string name="build_update_hint">This app needs title update %1$d (the file named %2$s). If that is the one you added, copy it from the console again: a file that was damaged or cut short fails the same way.</string>
+    <string name="build_update_hint_exact">This app needs the newest Black Ops III title update: the file named %1$s that is exactly %2$s bytes. What you added is %3$s bytes. Every update of the game has the same file name, and an older one cannot be applied to your disc. Copy the newest one from your console and add it again.</string>
     <string name="build_step_prepare">Unpacking the toolchain: %1$d of %2$d files</string>
     <string name="build_step_toolchain">Downloading the toolchain package: %1$d of %2$d MB</string>
     <string name="build_step_recompile">Recompiling the %1$s</string>
@@ -763,6 +871,7 @@
     <string name="setup_disc_no_space">There is not enough free space on this device to set the game up: about %1$s are needed. Free that much, then pick the file again.</string>
     <string name="setup_disc_none_in_folder">There is no .iso file of %1$s in that folder. Open the folder the file is in and tap the file.</string>
     <string name="setup_disc_failed">The disc image could not be set up: %1$s</string>
+    <string name="setup_game_folder_missing">The game\'s folder could not be created in this phone\'s storage, so the game cannot be set up. Restart the phone and choose the disc image again; if it still does not work, send us the log.</string>
     <!-- The game's own disc read error ("dirty disc"), said on the launcher
          after the run that reported it (DirtyDisc.kt), and the disc image's
          check in the setup (DiscCheck.kt): its size against the supported
@@ -772,6 +881,7 @@
     <string name="dirty_disc_expected">A complete image of the supported disc is %1$s bytes.</string>
     <string name="dirty_disc_your_file">Your file %1$s is %2$s bytes.</string>
     <string name="dirty_disc_differs">The setup compared it with the supported disc: it has the same size but not the same contents.</string>
+    <string name="dirty_disc_cut">The disc\'s files need %1$s bytes more than the file has: it is cut short, for example by a download or copy that did not finish.</string>
     <string name="dirty_disc_message_same">%1$s reported that it could not read part of its disc (a dirty disc), but your .iso file is identical to the supported disc: the setup checked its SHA-256. So the image is not the cause. Please send us the log (Log, then Share).</string>
     <string name="disc_check_title">This .iso file may not be a complete copy of the disc</string>
     <string name="disc_check_size">%1$s is %2$s bytes. A complete image of the supported %3$s disc is %4$s bytes, or %5$s bytes for an image of its game partition alone.</string>
@@ -788,8 +898,8 @@
     <!-- step 2 of Black Ops III alone (TitleUpdate.required): its title
          update and Compatibility Packs, off the player's own console. -->
     <string name="setup_update_heading">Add your title update</string>
-    <string name="setup_update_sentence">The disc alone has no maps: the game also needs title update 5 and Compatibility Packs 1 and 2 from your own Xbox 360, which are free.\n\nTitle update 5 is on the console\'s hard drive in Content\\0000000000000000\\4156091D\\000B0000: connect the drive to a PC, open it with a FATX tool (FATXplorer, Xplorer360) and copy the folder 4156091D to this device.\n\nCompatibility Packs 1 and 2 are in the same folder, in 4156091D\\00000002 beside your map packs (the console downloaded them with the update; Settings, Storage on the console can also copy them to a USB drive).\n\nThen choose the folder 4156091D here. The files are only read.</string>
-    <string name="setup_update_name">Title update 5</string>
+    <string name="setup_update_sentence">The disc alone has no maps: the game also needs the newest title update and Compatibility Packs 1 and 2 from your own Xbox 360, which are free.\n\nThe title update is on the console\'s hard drive in Content\\0000000000000000\\4156091D\\000B0000, the file tu00000005_00000000. It must be the newest update, exactly 116,740,096 bytes: every Black Ops III update has this file name, and an older one (another size) cannot be used. Connect the drive to a PC, open it with a FATX tool (FATXplorer, Xplorer360) and copy the folder 4156091D to this device.\n\nCompatibility Packs 1 and 2 are in the same folder, in 4156091D\\00000002 beside your map packs (the console downloaded them with the update; Settings, Storage on the console can also copy them to a USB drive).\n\nThen choose the folder 4156091D here. The files are only read.</string>
+    <string name="setup_update_name">Newest title update</string>
     <string name="setup_update_missing">Still needed: %1$s.</string>
     <string name="setup_update_copying">Copying your files: %1$d%%</string>
     <string name="setup_update_folder">CHOOSE THE 4156091D FOLDER</string>
@@ -890,6 +1000,14 @@
     <string name="hud_held">Held to: %1$d FPS</string>
     <string name="hud_held_auto">" (auto)"</string>
     <string name="hud_gpu">GPU: %1$s ms</string>
+    <string name="hud_gpu_temp">GPU temperature: %1$s</string>
+    <string name="hud_gpu_temp_unread">not readable on this phone</string>
+    <string name="hud_heat">Heat state: %1$s (the whole phone, not the GPU)</string>
+    <string name="heat_none">normal</string>
+    <string name="heat_light">light</string>
+    <string name="heat_moderate">moderate</string>
+    <string name="heat_severe">severe</string>
+    <string name="heat_critical">critical or worse</string>
     <string name="hud_scene">Scene: %1$d%%</string>
     <string name="hud_limit">Limit: %1$s</string>
     <string name="hud_section_network">NETWORK</string>

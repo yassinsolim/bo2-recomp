@@ -1,17 +1,20 @@
 Modern Warfare 3 for Android v0.1.23
 
-Nothing is rebuilt: update the app and play. Your game code, saves and settings are kept.
+Nothing is rebuilt: update the app and play. Game code, saves and settings stay.
 
 New
-- Screen: one control for the picture's shape and fit -- 16:9 or 4:3, fit to screen or fill it -- in Settings > Graphics and in the in-game menu. Titles without a 4:3 mode only get the two 16:9 stops. Nothing new is stored: old saves and downgrades still read.
-- On a small Mali (one or two shader cores, such as the Skyth K56): the frame draws without an unused depth/stencil surface. Measured in a campaign run on the K56: +5.6% frames a second (26.37 -> 27.86, three paired runs). MW2_MALI_FRAME_PASS=0 restores the old layout.
+- Friends & Parties (in-game menu): one 8-character friend code for all nine games, live presence, one-tap join, parties that follow their leader.
+- Private lobby codes: 8 characters bring a friend into your lobby, by relay or Wi-Fi. No account.
+- Adreno 650: 7.5% less GPU time a frame and a lighter recorder thread. Native memory copies.
+- Small Mali (Skyth K56): 26.4 to 27.9 FPS in a campaign run; the resolution setting shrinks the scene too. Back on the Grid: 1.71 GB, was 2.42.
+- One Screen setting for 16:9 or 4:3, fit or fill. Anti-aliasing: off (default), FXAA, 2x or 4x, as the chip allows.
+- Off at first: A/B and X/Y swap, double-tap sprint, gyroscope invert. Performance counter in six places. Sound that fails to start is retried.
 
 Known issues
-- Not yet tried: Adreno 8xx, Adreno 615 to 619, Android 10 with an Adreno 6xx.
-- The Mali fixes were tried on one Mali-G57 phone, none on a MediaTek.
+- Friends and lobby codes were tried on two devices only in Call of Duty 4, not over Wi-Fi.
+- Reported, cause unknown: early closes; a garbled picture on Snapdragon 8 Gen 2.
+- Not yet tried: Adreno 8xx or 615 to 619, Adreno 6xx on Android 10, Mali beyond G57.
 - No network at the start: Xbox LIVE needs a restart once it is back.
-- Snapdragon 8 Gen 2: a garbled picture was reported; not reproduced.
-- Map packs are experimental; on Parish, buildings can be missing just after a respawn.
-- Internet multiplayer needs a relay server; see the README.
+- Map packs are experimental; on Parish, buildings can vanish after a respawn.
 
-Official downloads are only on GitHub Releases. Never share the game code you build: it contains the game. Unofficial fan project, not affiliated with Activision or Microsoft.
+Download only from GitHub Releases. Never share the game code you build. Unofficial fan project, not affiliated with Activision or Microsoft.

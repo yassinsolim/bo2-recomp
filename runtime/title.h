@@ -978,6 +978,17 @@
 // the D3D9 library (XDK 21250)
 #define T_D3D_Present          820EFB60   // AW's sub_820D9030, 1.00; the one caller of VdSwap
 #define T_D3D_ArenaWait        820EB9C8   // AW's sub_820DD7F8, 1.00, and MW2's by tools/port_hooks.py
+// The routines every shader the title loads goes through (shader_preload.cpp):
+// sub_820E8590 is MW3's sub_820984F0 word for word (the leaf of fourteen) and
+// sub_820F5280 its sub_820A4468 (1572 bytes in both, with its four large
+// immediates), each the only match in the image (tools/port_hooks.py's
+// matching, MW3's disc executable against this one). For the app's list of a
+// level's pipelines (T_SHADERS_KNOWN, gpu/vulkan/known_pipelines.h); where no
+// list is in use nothing is done with the programs, as before the title had
+// the hooks.
+#define T_D3D_InitPixelShader  820E8590
+#define T_D3D_PatchVertexFetches 820F5280
+#define T_SHADERS_KNOWN        1
 // The flip packet writer (sub_820EEE18, AW's sub_820D82E8 with the same
 // offsets but for two addresses of data).
 #define T_DEV_PresentInterval  14000u
@@ -1666,6 +1677,11 @@
 #define T_JOB_QUEUE_COUNT      27u
 #define T_JOB_QUEUE_BYTES      128u
 #define T_JOB_QUEUE_READY      16u
+// The zone loader's routine that reads a technique set with everything it
+// names (runtime/waw_shadow_techniques.cpp), and the word it keeps the set's
+// address in: the set's name, 12 bytes with it, then 51 techniques.
+#define T_DB_LoadTechniqueSet    821D8598
+#define T_DB_TechniqueSetRecord  0x82745FF4u
 
 #elif defined(WAW_TITLE)
 
@@ -1764,6 +1780,15 @@
 // checkpoint, the one file on the device, which Resume Game loads; unhooked,
 // a match wrote nothing. A request whose name begins so stays in memory.
 #define T_SAVE_NAME_KEPT_IN_MEMORY "autosave\\nazi_zombie"
+// The menu's Credits commits a save too, at its level's start
+// ("autosave\credits", AUTOSAVE_LEVELSTART, the credits_load script). Written
+// as it was committed it took the place of the campaign's resume file the
+// same way the Zombies' match save did (C0423: after Credits, Solo -> Resume
+// Game reaches the credits roll, not the campaign; the campaign's save
+// survives only as the device's backup, and nothing in the menus restores
+// it). A request whose name begins so stays in memory as well
+// (checkpoint_names.h mirrors both prefixes).
+#define T_SAVE_NAME_CREDITS_KEPT_IN_MEMORY "autosave\\credits"
 // A save is made in two halves, and the file holds both. The server's (the
 // game's state: entities, scripts) is put in the save's first buffer by the
 // request itself (sub_821CE550). The client's (the effects, the HUD and the
@@ -1847,6 +1872,9 @@
 #define T_UI_OpDvarBool           8224B948
 #define T_Dvar_GetIntByName       82275618   // (name) -> value
 #define T_DATA_MissionUnlockName  0x82032CD8u
+// The multiplayer's 821D8598 and its word: the same routine, the same layout.
+#define T_DB_LoadTechniqueSet    82149AE0
+#define T_DB_TechniqueSetRecord  0x8251E77Cu
 
 #elif defined(BO1_TITLE) && defined(BO1_TITLE_MP)
 
@@ -2456,6 +2484,16 @@
 #define T_UI_OpDvarInt            821F52A0   // (operand, result)
 #define T_UI_OpDvarBool           821F53A8
 
+// Leaf routines run as native code (native_routines.cpp): the campaign's,
+// each found here by its whole sequence of opcodes, matched once.
+#define T_memcpy                  82120BF0   // (to, from, bytes) -> to
+#define T_R_SkinBlended           82131128   // (vertices, bones, count, matrices, out)
+#define T_R_SkinRigid             82131330
+#define T_R_SKIN_CONSTANTS        { 0x8204FFE0u, 0x8204FFF0u, 0x8204FFC0u, 0x8204FFD0u, 0x85358BA0u, \
+                                    0x8204FDD0u, 0x8204FDB0u, 0x85358D70u }
+#define T_Eq_Process              821B5BD0   // (this, the frame's interface)
+#define T_DATA_EqSilence          0x820892C4u
+
 #elif defined(COD4_TITLE)
 
 #define MW2_TITLE_NAME  "CoD4 campaign"
@@ -2543,6 +2581,21 @@
 // multiplayer's block. The campaign's menus read no stats.
 #define T_UI_OpDvarInt            821AA670   // (operand, result)
 #define T_UI_OpDvarBool           821AA778
+
+// Leaf routines run as native code (native_routines.cpp). memcpy is the XDK's
+// (dcbt, dcbz128 and doublewords), the same 290 instructions in every title
+// here. sub_82100520 has the two that skin on the processor: by one bone, and
+// by two with a weight; the constants are native::SkinConstants, in order.
+// sub_8216F208 is the Process of a sound's equaliser, which calls
+// sub_8216F0D8 (twice) for every sample; a set of filters whose gain is under
+// T_DATA_EqSilence is left out.
+#define T_memcpy                  820F0240   // (to, from, bytes) -> to
+#define T_R_SkinBlended           82100188   // (vertices, bones, count, matrices, out)
+#define T_R_SkinRigid             82100390
+#define T_R_SKIN_CONSTANTS        { 0x820437E0u, 0x820437F0u, 0x820437C0u, 0x820437D0u, 0x83A67800u, \
+                                    0x820435D0u, 0x820435B0u, 0x83A679D0u }
+#define T_Eq_Process              8216F208   // (this, the frame's interface)
+#define T_DATA_EqSilence          0x82076EF4u
 
 #elif defined(MW3_TITLE) && defined(MW3_TITLE_MP)
 
@@ -3223,6 +3276,8 @@
 // (end 1), which are never freed.
 #define T_PMem_EndAlloc         82329128
 
+#define T_memcpy                82542750   // CoD4's, instruction for instruction (native_routines.cpp)
+
 #elif defined(MW3_TITLE)
 
 #define MW2_TITLE_NAME  "MW3 campaign"
@@ -3459,6 +3514,8 @@
 #define T_Rank_Scr_GetString     822B90D0   // (index) -> text
 #define T_Rank_ScrVm             0x83BA8D80u
 
+#define T_memcpy                824BEFB0   // CoD4's, instruction for instruction (native_routines.cpp)
+
 #elif defined(MW2_TITLE_MP) && !defined(MW2_VERSION_TU0)
 
 #define MW2_TITLE_NAME  "MW2 multiplayer"
@@ -3500,6 +3557,10 @@
 #define T_R_VideoSizes         823C3DD0
 #define T_R_SetVidConfig       823C35C8
 #define T_R_DrawStretchPic     823C6DB0
+// The film's draw (T_R_Cinematic_DrawLetterboxed, in the campaign's table
+// below) is not named here: this executable was not at hand to read it in. Its
+// neighbours are 0x10E0 above the disc's, which would put it at 823DB2F8, and
+// that is not checked: a film is still stretched over an Ultrawide frame here.
 #define T_UI_EvaluateStatement 822D72F0   // a menu expression's value (localClientNum, statement)
 #define T_DATA_VidConfig          0x83B3A928u
 // gfxRenderTargets: 20 bytes a render target { image, colour surface, depth
@@ -3824,6 +3885,10 @@
 #define T_R_VideoSizes         8238E5D0
 #define T_R_SetVidConfig       8238DDC8
 #define T_R_DrawStretchPic     823915B0
+// R_Cinematic_DrawStretchPic_Letterboxed(film, alpha): a film over the frame,
+// as three R_DrawStretchPic calls -- a black bar above, one below, and with
+// `film` the film between them (render_size.cpp).
+#define T_R_Cinematic_DrawLetterboxed 8238D848
 #define T_UI_EvaluateStatement 822BF4B8
 #define T_DATA_VidConfig          0x83C911A8u
 #define T_DATA_RenderTargets      0x83E49800u
@@ -3925,6 +3990,7 @@
 #define T_R_VideoSizes         823C2CF0
 #define T_R_SetVidConfig       823C24E8
 #define T_R_DrawStretchPic     823C5CD0
+#define T_R_Cinematic_DrawLetterboxed 823DA218   // the campaign's, instruction for instruction
 #define T_UI_EvaluateStatement 822D69F0
 #define T_DATA_VidConfig          0x83AE0C28u
 #define T_DATA_RenderTargets      0x83D33D80u
@@ -3949,7 +4015,30 @@
 // has it: CL_GamepadMove is sub_8217D208 and the turn rates sub_820F54D0.
 #define T_AimAssist_UpdateInput 820F61D0   // (input, output)
 #define T_DATA_AimAssistState     0x82452790u
-#define T_AIMASSIST_FOV_SCALE     288u
+// The turn rates' scale and the function that keeps it (field_of_view.cpp):
+// sub_820F44A8 takes the client's aim state in r3 and a float of the view in
+// f1, tan(half its height), and every frame keeps state + 288 as the factor
+// the pad's turn rates are multiplied by: f1 times one constant, 1 at a view
+// of 65 degrees. Unlike Modern Warfare 3's, the constant has no cg_fovScale
+// in it, so split screen (cg_fovScale 0.75, a view of 48.75) turns at 0.71
+// from the hip on the console, and the hip the hook reads back is always 32.5
+// degrees: the hook takes cg_fovScale's value from its dvar (the pointer at
+// T_DATA_CgFovScaleDvar, which T_CG_ViewFov multiplies the angle by) and
+// makes the hip that times 32.5. The state is 0x82452790 + the client's index
+// * 3712, in use while +176 is set. +292 is tan(cg_fov / 2) over f1 (cg_fov's
+// dvar at 0x824C9BA8): 1 from the hip and more down a sight. sub_820F3AA8
+// multiplies the auto-aim and auto-melee regions by it (+192 to +204; the
+// slowdown and lock-on regions at +184, +188, +208 and +212 are not), which
+// keeps their angle the console's at any view, so it is left to the title.
+// The rates themselves are sub_820F54D0, driven per frame by CL_GamepadMove
+// (sub_8217D208). MW2 has no CG_CalcFov of its own (T_CG_SetViewFov), so the
+// sensitivity side of the runtime FOV correction does not apply here (mw2#15).
+#define T_AimAssist_FovScale     820F44A8
+#define T_AIM_STATE_REGISTER      r3
+#define T_AIM_TURN_RATE_SCALE     288u
+#define T_AIMASSIST_FOV_SCALE     T_AIM_TURN_RATE_SCALE
+#define T_DATA_CgFovScaleDvar     0x824C9438u
+#define T_DVAR_REAL               12u
 #define T_CL_ControllerOf       821AB3C0   // (local client) -> its controller
 #define T_Gamepad_Settings      82193688   // (controller) -> its settings, the Sensitivity option at +4
 
@@ -4077,6 +4166,8 @@
 #define T_Unlock_GrantCards     82288110
 #define T_UI_GetPlayerData      822CFE38   // (controller, operands, first, result)
 
+#define T_memcpy                82419910   // CoD4's, instruction for instruction (native_routines.cpp)
+
 #else
 
 #define MW2_TITLE_NAME  "MW2 campaign, disc version"
@@ -4088,6 +4179,9 @@
 #define T_Bink_Open               823F27B0
 #define T_Bink_DoFrame            823F41A0
 #define T_Bink_NextFrame          823F4738
+// Publishes a decoded frame's planes to the renderer after the movie worker
+// has finished with them; -1 selects the black stand-ins. See movie_texture.cpp.
+#define T_Cinematic_PublishFrame  8238C5A8
 #define T_D3D_ReplayRecording  820C6130
 #define T_D3D_InitPixelShader  820B8B58
 #define T_D3D_PatchVertexFetches 820B6B10
@@ -4107,6 +4201,7 @@
 #define T_R_VideoSizes         8238E5D0
 #define T_R_SetVidConfig       8238DDC8
 #define T_R_DrawStretchPic     823915B0
+#define T_R_Cinematic_DrawLetterboxed 8238D848   // the update's, instruction for instruction
 #define T_UI_EvaluateStatement 822BF4B0
 #define T_DATA_VidConfig          0x83C911A8u
 #define T_DATA_RenderTargets      0x83E49800u
@@ -4160,6 +4255,8 @@
 #define T_UI_PROFILE_FIRST_IS_ZERO 1
 #define T_UI_PROFILE_RESULT     r5
 
+#define T_memcpy                823DE1F0   // CoD4's, instruction for instruction (native_routines.cpp)
+
 #endif
 
 // The device offsets of MW2's D3D9 (docs/d3d9-seam.md); MW3's block above has its own.
@@ -4180,6 +4277,34 @@
 #define T_TITLE_ID             0x415608C3u
 #define T_NET_TAG              "BO2"
 #define T_NET_NAME             "bo2recomp"
+#if defined(BO2_TITLE_MP)
+// Its multiplayer executable (Zombies too) goes online as Black Ops does: a
+// logon to the publisher's lobby, then one archive (online_tu0_mp_<language>
+// .wad, or _zm_ in Zombies) with the playlists of the mode in it. It opens its
+// online menus when a mask of sixteen conditions is met (825019C8: 0x9BEE in
+// the multiplayer, 0x11EE in Zombies): the multiplayer's has its league rules
+// among them and neither has contracts. The rules are JSON, taken when they
+// have a version, a division and a league (82365208).
+#define T_DW_LOBBY 1
+#define T_DW_WAD 1
+#define T_DW_WAD_PLAYLISTS "playlists_mp.info"
+#define T_DW_WAD_PLAYLISTS_ZOMBIES "playlists_zm.info"
+#define T_DW_WAD_LEAGUES "leagues.info"
+#define T_DW_WAD_LEAGUES_TEXT "{\"version\":1,\"divisions\":[{\"id\":1}],\"leagues\":[{\"id\":1}]}"
+// The archive's header has the version of the day's fast file it goes with.
+// The title takes a smaller or equal one (82533DD0) and counts the file it
+// could not have, as there is none here, as -1.
+#define T_DW_WAD_VERSION 0xFFFFFFFFu
+// Logged on, it reports its console to the lobby (bdAntiCheat, 82746740) and
+// hangs up if the network can't tell it the console's number.
+#define T_MACHINE_ID 1
+// Find Match asks the publisher's servers for lobbies, not the console's Live:
+// the older session service as Black Ops III has it, in which a host's
+// address ends in this title's port. A host found is asked for what it
+// offers before it is joined, as Black Ops' (above).
+#define T_DW_SESSIONS 1000
+#define T_QOS_DATA 1
+#endif
 #elif defined(BO3_TITLE)
 #define T_TITLE_ID             0x4156091Du
 #define T_NET_TAG              "BO3"

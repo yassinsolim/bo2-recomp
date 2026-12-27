@@ -313,6 +313,29 @@ Measured with `MW2_TRACE_MATCH=1`, the right stick held 0.4 s three times: 83
 degrees a press from the hip at 65 and 80 at 100; 26 down a red dot sight at
 65 and 23 at 100.
 
+Modern Warfare 2's own multiplayer has the slider set `MW2_FOV` as well
+(mw2#15): the `cg_fov` it was sent was 65 again from the first spawn on. It
+has no `CG_CalcFov` of its own (`T_CG_SetViewFov`), so there is no
+sensitivity scale to divide; the pad's turn rate scale is the view's, which
+the aim assist keeps at its state `+288` (`T_AimAssist_FovScale`, `820F44A8`
+in the disc's multiplayer; title update 6's is not mapped), and that hook
+divides it by what the hip's became. Measured on a Retroid Pocket Flip 2 with
+the right stick held from the hip: one turn every 1.37 s at 65 and every
+1.38 s at 100. Unlike Modern Warfare 3's, that scale is the view's tangent
+times one constant, kept against 65 degrees alone with no `cg_fovScale` in
+it, so the hip read back from it is always 32.5 degrees; the hook makes it
+that times `cg_fovScale` (its setting's pointer at `824C9438`, the scale
+`T_CG_ViewFov` multiplies the angle by), which the scripts set to 0.75 in
+split screen. Read as 32.5, split screen's hip turned 9.5% slower than the
+console's at 100: on the Flip 2, in split screen on Afghan with the right
+stick held 2.5 s, the scale was 0.6439 and the view turned 409.6 degrees,
+where at 65 it is 0.7112 and 452.4 degrees, as it is at 100 now. The field
+after it, `+292`, is tan(half of `cg_fov`) over the view's tangent: the aim
+assist multiplies its auto-aim and auto-melee regions by it (`820F3AA8`, at
+`+192` to `+204`; the slowdown and lock-on regions are not), which keeps
+their angle the console's at any view, so it is left as the title writes it,
+as Modern Warfare 3's `+284` is.
+
 Advanced Warfare reads the switch in its campaign and in both builds of its
 multiplayer, and the Android app's slider sets it in the multiplayer. In
 the campaign the app still sends `cg_fov`: with `MW2_FOV=85` the visual
@@ -429,6 +452,31 @@ stretches the 4:3 picture to the edges (the surface is made 4:3, not 16:9,
 `PictureShape.surfaceAspect`), as the setting says. The on-screen controls are
 placed by fractions of the window and are not tied to the picture: they sit
 where they did, partly over the bars.
+
+**Ultrawide** (Modern Warfare 2: the last stop of the app's Graphics >
+**Screen**, shown on a screen wider than 16:9; `PictureShape.kt`) draws the
+picture in the screen's own shape, so the view is wider and nothing is
+stretched. The app gives the run `MW2_RENDER`, a frame as wide as the chip's
+16:9 one and as tall as the screen's shape makes it (1280x576 on a 20:9
+screen and 1280x548 on 21:9; 960x432 and 960x412 on a small graphics chip),
+and the title lays its HUD and menus out for that frame and widens its view
+([rendering.md](rendering.md#the-titles-frame-and-the-pictures-shape)). The
+runtime draws a smaller scene by the chip's name only under its own frames, so
+on those chips the app asks for the scene of the same width in the frame's
+shape (`MW2_SCENE`: 832x374 on an Adreno 6xx at 20:9, 768x346 on a small
+chip): an Ultrawide picture never has more pixels than the 16:9 one of the
+same chip. It is asked for, never chosen for the player: 16:9 fitted stays
+the default, and every other stop takes both switches out of the run's
+environment (a player's own in the `.env` still counts), so the
+run after an Ultrawide one draws the console's frame again. Only Modern
+Warfare 2 offers it (`Title.hasUltrawide`): it is the one title whose video
+configuration takes a frame of any shape (`T_R_SetVidConfig`). Call of Duty
+4, Modern Warfare 3, Advanced Warfare and Ghosts are given the console's
+16:9 sizes alone, and the other titles have no frame to be given. A saved
+Ultrawide on a 16:9 screen runs, and reads in the settings, as 16:9. A film
+(the logos, a mission's loading film, a cutscene) keeps its 16:9 shape in an
+Ultrawide picture, in the middle with a black bar at each side
+([rendering.md](rendering.md#the-titles-frame-and-the-pictures-shape)).
 
 Checked on Windows, each title's menu and a level, 16:9 and 4:3
 (`MW2_PICTURE_43` on and off; window shots in the run's notes):

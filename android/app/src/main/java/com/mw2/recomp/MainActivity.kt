@@ -34,7 +34,7 @@ import org.json.JSONArray
  * library that will not load leaves a launcher that says so, with the log
  * and the last crash still reachable, rather than an app that vanishes.
  */
-class MainActivity : AppCompatActivity() {
+class MainActivity : PadActivity() {
 
     private lateinit var prefs: Prefs
     private lateinit var status: TextView
@@ -110,15 +110,16 @@ class MainActivity : AppCompatActivity() {
             if (displayId == shownDisplay()?.displayId) showDisplayHeld()
         }
     }
-    private var pendingInstallId: Long = -1
-    private var pendingUpdateUrl: String? = null
 
     private val downloadDone = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
-            if (id != pendingInstallId) return
-            pendingInstallId = -1
-            installDownloadedApk(id)
+            if (id < 0 || id != prefs.pendingUpdate?.downloadId) return
+            // The installer is opened from the front only. From the background Android 10 and later refuses the
+            // launch without a word, and some makers' systems (Xiaomi's, by default) block it unless the app may
+            // pop up there: the update was lost with its id. The request stays with the preferences, and onResume
+            // does this when the player is back.
+            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) resumeUpdate()
         }
     }
 
@@ -169,7 +170,7 @@ class MainActivity : AppCompatActivity() {
             val tu = BuildConfig.MW2_TU.uppercase()
             discVersion = when {
                 // The disc's executables as the player's title update 5 makes them (TitleUpdate.required).
-                Title.isBo3 -> "TITLE UPDATE 5"
+                Title.isBo3 -> "NEWEST TITLE UPDATE"
                 Title.isMw3 || Title.isCod4 || Title.isAw || Title.isWaw || Title.isBo1 || Title.isBo2 -> "DISC VERSION"
                 isTu6() -> "TITLE UPDATE 6"
                 else -> "DISC VERSION 1.0.557"
@@ -265,7 +266,7 @@ class MainActivity : AppCompatActivity() {
             select(packLevelsButton)
             showDetail(getString(R.string.entry_pack_levels), getString(R.string.pack_levels_detail))
             val levels = Dlc.levels(this)
-            AlertDialog.Builder(this)
+            PadScreens.dialog(this)
                 .setTitle(R.string.entry_pack_levels)
                 .setItems(levels.map { it.name }.toTypedArray()) { _, which -> startGame(Title.CAMPAIGN, level = levels[which].level) }
                 .setNegativeButton(R.string.cancel, null)
@@ -273,7 +274,7 @@ class MainActivity : AppCompatActivity() {
         }
         botsButton.setOnClickListener {
             select(botsButton)
-            showDetail(getString(R.string.bots_title), getString(R.string.bots_detail))
+            showDetail(getString(R.string.bots_title), botsDetail())
             showBots()
         }
         // What the guided setup does for the player, for one who wants it
@@ -287,7 +288,7 @@ class MainActivity : AppCompatActivity() {
                 add(R.string.repair_files to InstallActivity::class.java)
                 if (GameBuild.offered(this@MainActivity)) add(R.string.repair_build to BuildActivity::class.java)
             }
-            AlertDialog.Builder(this)
+            PadScreens.dialog(this)
                 .setTitle(R.string.entry_repair)
                 .setItems(screens.map { getString(it.first) }.toTypedArray()) { _, which ->
                     startActivity(Intent(this, screens[which].second))
@@ -468,11 +469,9 @@ class MainActivity : AppCompatActivity() {
         // Back from an install the Play card started: it said a disc was
         // found, and the game is there now.
         if (detailIsPlay) detailText.text = playDetail()
-        // Back from the install-permission screen with a download waiting.
-        pendingUpdateUrl?.let { url ->
-            pendingUpdateUrl = null
-            if (packageManager.canRequestPackageInstalls()) startUpdateDownload(url)
-        }
+        // An update the player asked for: back from the install-permission screen with the download still to ask
+        // for, or from a run (the process is often ended under one) with a download that finished meanwhile.
+        resumeUpdate()
     }
 
     private var driverBusy = false
@@ -522,7 +521,7 @@ class MainActivity : AppCompatActivity() {
                 val message = listOfNotNull(notice.ifEmpty { null }, after, told?.message, outcome?.message.takeIf { !unsupported }).distinct().joinToString("\n\n")
                 if (message.isNotEmpty() && gateDialog?.isShowing != true) {
                     refresh()
-                    val dialog = AlertDialog.Builder(this)
+                    val dialog = PadScreens.dialog(this)
                         .setTitle(R.string.graphics_driver)
                         .setMessage(message)
                         .setPositiveButton(R.string.close, null)
@@ -539,7 +538,7 @@ class MainActivity : AppCompatActivity() {
                 val wanted = outcome?.wantsDownload
                 if (wanted != null && wanted.id != driverAskedFor) {
                     driverAskedFor = wanted.id
-                    AlertDialog.Builder(this)
+                    PadScreens.dialog(this)
                         .setTitle(R.string.driver_download_title)
                         .setMessage(getString(R.string.driver_download_ask, wanted.name, String.format(Locale.US, "%.1f", wanted.size / (1024.0 * 1024.0))))
                         .setNegativeButton(R.string.driver_download_later, null)
@@ -704,7 +703,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (gateDialog?.isShowing == true) return true
         DriverAuto.log(this, "the game is not started on $id: its test failed: ${ask.why}")
-        val dialog = AlertDialog.Builder(this)
+        val dialog = PadScreens.dialog(this)
             .setTitle(R.string.driver_gate_title)
             .setMessage(getString(R.string.driver_gate_message, DriverGate.plain(ask.why), DeviceInfo.gpu(this)))
             .setPositiveButton(R.string.close, null)
@@ -743,7 +742,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed || dirtyDiscDialog?.isShowing == true || prefs.dirtyDiscSeen == pid) return@runOnUiThread
                 prefs.dirtyDiscSeen = pid
-                val builder = AlertDialog.Builder(this)
+                val builder = PadScreens.dialog(this)
                     .setTitle(R.string.dirty_disc_title)
                     .setMessage(message)
                     .setPositiveButton(R.string.close, null)
@@ -794,7 +793,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun askRescue(offer: DriverRescue.Offer) {
         if (rescueDialog?.isShowing == true) return
-        val builder = AlertDialog.Builder(this)
+        val builder = PadScreens.dialog(this)
             .setTitle(R.string.driver_rescue_title)
             .setCancelable(false)
             .setNeutralButton(R.string.view_log, null)
@@ -962,6 +961,13 @@ class MainActivity : AppCompatActivity() {
 
         val ready = if (Setup.guided) refreshGuided() else refreshOneTitle(installed)
         directLaunchSwitch.visibility = if (ready) android.view.View.VISIBLE else android.view.View.GONE
+        // Before the direct launch: it can stop short of a run (the bots
+        // match's map list, the driver's gate) and leave this screen showing.
+        applyDriverChoice()
+        footer.text = getString(
+            R.string.footer, device(), currentDriverName(),
+            BuildConfig.BUILD_SHA, BuildConfig.BUILD_STAMP,
+        )
         if (ready && prefs.autoLaunch && !hasAutoLaunched) {
             hasAutoLaunched = true
             // The title played last, while its files are still there.
@@ -974,12 +980,6 @@ class MainActivity : AppCompatActivity() {
         // screen starts the game: coming back here from that run is a Quit,
         // and must not start the game a second time.
         if (!ready) hasAutoLaunched = true
-
-        applyDriverChoice()
-        footer.text = getString(
-            R.string.footer, device(), currentDriverName(),
-            BuildConfig.BUILD_SHA, BuildConfig.BUILD_STAMP,
-        )
     }
 
     /**
@@ -1207,7 +1207,7 @@ class MainActivity : AppCompatActivity() {
     /** Black Ops' Zombies entry: the disc's three, each a level of the campaign's executable; a console lists the last two once unlocked. */
     private fun pickZombies() {
         val levels = listOf("Kino der Toten" to "zombie_theater", "\"Five\"" to "zombie_pentagon", "Dead Ops Arcade" to "zombietron")
-        AlertDialog.Builder(this)
+        PadScreens.dialog(this)
             .setTitle(R.string.entry_zombies)
             .setItems(levels.map { it.first }.toTypedArray()) { _, which -> startGame(Title.CAMPAIGN, level = levels[which].second) }
             .setNegativeButton(R.string.cancel, null)
@@ -1222,7 +1222,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun pickMode() {
         val modes = listOf("Extinction" to 981, "Squads" to 982)
-        AlertDialog.Builder(this)
+        PadScreens.dialog(this)
             .setTitle(R.string.entry_zombies)
             .setItems(modes.map { it.first }.toTypedArray()) { _, which ->
                 val data = ByteArray(1000).also { it[3] = 10; it[905] = 4; it[modes[which].second] = 1 }
@@ -1245,12 +1245,18 @@ class MainActivity : AppCompatActivity() {
         // The app's own test of the driver in use failed: said before the run,
         // not after a black screen (DriverGate).
         if (gateOnDriver { startGame(title, launchData, level) }) return
+        // Black Ops' and Black Ops II's bots are a match the runtime starts as
+        // soon as the multiplayer does, before its menus can be used: the
+        // player picks its map first, or backs out (BotsMap, bo1-recomp#7).
+        if (BotsMap.asks(RunRequest(title, launchData, level), prefs.botCount)) {
+            BotsMap.pick(this, { map -> startGame(title, launchData, map) })
+            return
+        }
         // A second controller means a second player can join (split-screen
         // Spec Ops / multiplayer); the touch controls and the first controller
         // are both player one. Warn once: two viewports cost frames and heat.
-        // A level of a map pack is started for one player (Dlc.levels).
-        if (level.isEmpty() && !prefs.seenPadWarning && physicalPadCount() >= 2) {
-            showSplitscreenWarning(title, launchData)
+        if (warnsOfSplitScreen(title, level, prefs.seenPadWarning) { physicalPadCount() }) {
+            showSplitscreenWarning(title, launchData, level)
             return
         }
         GameActivity.start(this, title, launchData, level)
@@ -1335,12 +1341,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * What the Bots entry says under its title. Modern Warfare 2 adds what a Split Screen match holds: run on a
+     * Retroid Pocket Flip 2, eleven bots asked for, three joined there and eleven from System Link (C0628). The
+     * other titles were not tried, so they do not say it.
+     */
+    private fun botsDetail(): String =
+        if (Title.isMw2) getString(R.string.bots_detail) + " " + getString(R.string.bots_detail_split)
+        else getString(R.string.bots_detail)
+
+    /**
      * The bots of the matches this device hosts, set where a match is started
      * from: the same three settings as the Multiplayer tab of Settings, which
      * has the rest.
      */
     private fun showBots() {
         val view = layoutInflater.inflate(R.layout.dialog_bots, null)
+        view.findViewById<TextView>(R.id.bots_detail).text = botsDetail()
         val countLabel: TextView = view.findViewById(R.id.bot_count_label)
         val count: android.widget.SeekBar = view.findViewById(R.id.bot_count)
         val skillLabel: TextView = view.findViewById(R.id.bot_skill_label)
@@ -1375,7 +1391,7 @@ class MainActivity : AppCompatActivity() {
         skill.setOnSeekBarChangeListener(changed)
         against.setOnCheckedChangeListener { _, on -> prefs.botsAgainstPlayers = on }
 
-        AlertDialog.Builder(this)
+        PadScreens.dialog(this)
             .setTitle(R.string.bots_title)
             .setView(view)
             .setPositiveButton(R.string.done, null)
@@ -1430,15 +1446,15 @@ class MainActivity : AppCompatActivity() {
         return count
     }
 
-    private fun showSplitscreenWarning(title: Title, launchData: String) {
-        AlertDialog.Builder(this)
+    private fun showSplitscreenWarning(title: Title, launchData: String, level: String) {
+        PadScreens.dialog(this)
             .setTitle(R.string.splitscreen_title)
             .setMessage(R.string.splitscreen_warning)
-            .setPositiveButton(R.string.play_anyway) { _, _ -> GameActivity.start(this, title, launchData) }
+            .setPositiveButton(R.string.play_anyway) { _, _ -> GameActivity.start(this, title, launchData, level) }
             .setNegativeButton(R.string.cancel, null)
             .setNeutralButton(R.string.dont_show_again) { _, _ ->
                 prefs.seenPadWarning = true
-                GameActivity.start(this, title, launchData)
+                GameActivity.start(this, title, launchData, level)
             }
             .show()
     }
@@ -1468,6 +1484,8 @@ class MainActivity : AppCompatActivity() {
         if (BuildConfig.UPDATE_REPO.isEmpty()) return
         thread(name = "update-check", isDaemon = true) {
             var offered = false
+            // The release list was fetched and read to its end (UpdateCheck).
+            var answered = false
             try {
                 val list = BuildConfig.UPDATE_API.ifEmpty {
                     "https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases?per_page=10"
@@ -1480,6 +1498,14 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (connection.responseCode == 200) {
                     val releases = JSONArray(connection.inputStream.bufferedReader().readText())
+                    // Where the project's relay is, as the newest notes that
+                    // say so give it (ReleaseNotes.relayAddress): the runtime
+                    // tries it when the address this network's resolver gives
+                    // does not answer. Nothing more is asked of anyone for it.
+                    (0 until releases.length()).map { releases.getJSONObject(it) }
+                        .filterNot { it.optBoolean("draft") }
+                        .firstNotNullOfOrNull { ReleaseNotes.relayAddress(it.optString("body")) }
+                        ?.let { prefs.relayKnownAddress = it }
                     // The asset's name says which app it is: the one app of
                     // each game is <game>-recomp-<tag>.apk.
                     val wantTitle = when {
@@ -1510,32 +1536,38 @@ class MainActivity : AppCompatActivity() {
                         val code = Regex("APK versionCode:\\s*(\\d+)")
                             .find(release.optString("body"))?.groupValues?.get(1)?.toIntOrNull()
                             ?: versionCodeOfTag(tag)
-                        val installed = packageManager.getPackageInfo(packageName, 0).let {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.longVersionCode.toInt()
-                            else it.versionCode
-                        }
-                        // Newest matching release only: older ones stay buried.
-                        if (code > installed && tag.isNotEmpty() && tag != prefs.seenUpdateTag) {
+                        val installed = installedVersionCode()
+                        // Newest matching release only: older ones stay buried. One that is being fetched already
+                        // is not offered again by itself (a launcher made again once the permission was given).
+                        if (UpdateOffer.offers(code, installed, tag, prefs.seenUpdateTag, prefs.pendingUpdate?.code, manual)) {
                             val page = release.optString("html_url")
-                            val apkUrl = (0 until assets.length())
+                            val apk = (0 until assets.length())
                                 .map { assets.getJSONObject(it) }
                                 .firstOrNull {
                                     it.optString("name").endsWith(".apk", ignoreCase = true) &&
                                         assetMatches(it.optString("name"), wantTitle, wantTu)
-                                }?.optString("browser_download_url") ?: ""
+                                }
+                            val apkUrl = apk?.optString("browser_download_url") ?: ""
+                            val size = apk?.optLong("size", 0L) ?: 0L
                             val notes = release.optString("body")
                             offered = true
-                            runOnUiThread { whenGraphicsSettled { showUpdateDialog(tag, page, apkUrl, notes, installed, code) } }
+                            runOnUiThread { whenGraphicsSettled { showUpdateDialog(tag, page, apkUrl, notes, installed, code, size) } }
                         }
                         break
                     }
+                    answered = true
                 }
             } catch (_: Throwable) {
             }
-            if (manual && !offered) {
+            val said = when (UpdateCheck.said(manual, offered, answered)) {
+                UpdateCheck.Said.UP_TO_DATE -> R.string.up_to_date
+                UpdateCheck.Said.NOT_REACHED -> R.string.update_check_failed
+                UpdateCheck.Said.NOTHING -> null
+            }
+            if (said != null) {
                 runOnUiThread {
-                    AlertDialog.Builder(this)
-                        .setMessage(R.string.up_to_date)
+                    PadScreens.dialog(this)
+                        .setMessage(said)
                         .setPositiveButton(R.string.close, null)
                         .show()
                 }
@@ -1543,7 +1575,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showUpdateDialog(tag: String, page: String, apkUrl: String, notes: String, installed: Int, code: Int) {
+    private fun showUpdateDialog(tag: String, page: String, apkUrl: String, notes: String, installed: Int, code: Int, size: Long) {
         val body = TextView(this)
         body.setPadding(32, 8, 32, 8)
         body.textSize = 12f
@@ -1553,11 +1585,11 @@ class MainActivity : AppCompatActivity() {
             .append(ReleaseNotes.styled(notes, resources.displayMetrics.density))
         val scroll = ScrollView(this)
         scroll.addView(body)
-        AlertDialog.Builder(this)
+        PadScreens.dialog(this)
             .setTitle(getString(R.string.update_title, tag))
             .setView(scroll)
             .setPositiveButton(R.string.update_download) { _, _ ->
-                if (apkUrl.isNotEmpty()) downloadAndInstall(apkUrl)
+                if (apkUrl.isNotEmpty()) downloadAndInstall(UpdateInstall.Request(apkUrl, code, size))
                 else openPage(page)
             }
             .setNeutralButton(R.string.skip_version) { _, _ -> prefs.seenUpdateTag = tag }
@@ -1578,11 +1610,18 @@ class MainActivity : AppCompatActivity() {
         openPage("https://github.com/${BuildConfig.UPDATE_REPO}/releases")
     }
 
-    private fun downloadAndInstall(apkUrl: String) {
+    /** The version code of this app as installed: what Android compares an update with. */
+    private fun installedVersionCode(): Int = packageManager.getPackageInfo(packageName, 0).let {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.longVersionCode.toInt() else it.versionCode
+    }
+
+    private fun downloadAndInstall(request: UpdateInstall.Request) {
         if (!packageManager.canRequestPackageInstalls()) {
-            // System sends the user to allow installs from this app; the
-            // download starts when they come back (onResume).
-            pendingUpdateUrl = apkUrl
+            // The system sends the player to allow installs from this app. On Android 11 allowing it ends this
+            // process, and what it kept in a variable with it: the request is kept with the preferences, and the
+            // download is asked for when the launcher is back in front (resumeUpdate), or the player is told that
+            // it was not allowed.
+            prefs.pendingUpdate = request
             try {
                 startActivity(
                     Intent(
@@ -1591,17 +1630,17 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
             } catch (_: Throwable) {
-                pendingUpdateUrl = null
+                prefs.pendingUpdate = null
             }
             return
         }
-        startUpdateDownload(apkUrl)
+        startUpdateDownload(request)
     }
 
-    private fun startUpdateDownload(apkUrl: String) {
+    private fun startUpdateDownload(request: UpdateInstall.Request) {
         try {
             val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-            val request = DownloadManager.Request(Uri.parse(apkUrl))
+            val download = DownloadManager.Request(Uri.parse(request.url))
                 .setTitle(getString(R.string.game_title))
                 .setDescription(getString(R.string.update_download_description))
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -1610,33 +1649,107 @@ class MainActivity : AppCompatActivity() {
                     if (Title.isMw3) "mw3-update.apk" else "mw2-update.apk",
                 )
                 .setAllowedOverMetered(true)
-            pendingInstallId = manager.enqueue(request)
+            prefs.pendingUpdate = request.copy(downloadId = manager.enqueue(download))
             Toast.makeText(this, R.string.update_downloading, Toast.LENGTH_SHORT).show()
         } catch (_: Throwable) {
+            prefs.pendingUpdate = null
             openReleasesPage()
         }
     }
 
-    private fun installDownloadedApk(id: Long) {
+    /** The launcher is in front and the download of [request] finished: it goes to the installer if it is the size the release says. */
+    private fun installDownloadedApk(request: UpdateInstall.Request) {
         try {
             val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-            val uri = manager.getUriForDownloadedFile(id) ?: throw java.io.IOException("the download failed")
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val uri = manager.getUriForDownloadedFile(request.downloadId) ?: throw java.io.IOException("the download failed")
+            val size = UpdateInstall.fileSize(this, uri)
+            if (size < 0) throw java.io.IOException("the download cannot be opened")
+            if (!UpdateInstall.sizeMatches(request.size, size)) {
+                android.util.Log.w(
+                    "update",
+                    "the download is $size bytes and the release says ${request.size}: not handed to the installer",
+                )
+                UpdateInstall.discard(this, request.downloadId)
+                prefs.pendingUpdate = null
+                updateIncompleteDialog(size, request.size)
+                return
             }
-            startActivity(intent)
+            try {
+                // The installer's own action: ACTION_VIEW on a package archive is answered by every file manager
+                // and archive viewer too, and the player was asked which of them to open it with.
+                startActivity(UpdateInstall.installIntent(uri))
+            } catch (_: android.content.ActivityNotFoundException) {
+                // A system with no activity for it: the older way.
+                startActivity(UpdateInstall.viewIntent(uri))
+            }
+            android.util.Log.i("update", "the installer was opened on the update (version code ${request.code}, $size bytes)")
+            prefs.pendingUpdate = null
         } catch (_: Throwable) {
-            AlertDialog.Builder(this)
-                .setMessage(R.string.update_failed)
-                .setPositiveButton(R.string.open_page) { _, _ -> openReleasesPage() }
-                .setNegativeButton(R.string.cancel, null)
-                .show()
+            prefs.pendingUpdate = null
+            updateFailedDialog()
+        }
+    }
+
+    private fun updateFailedDialog() {
+        PadScreens.dialog(this)
+            .setMessage(R.string.update_failed)
+            .setPositiveButton(R.string.open_page) { _, _ -> openReleasesPage() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun updateIncompleteDialog(size: Long, expected: Long) {
+        PadScreens.dialog(this)
+            .setMessage(getString(R.string.update_incomplete, size, expected))
+            .setPositiveButton(R.string.open_page) { _, _ -> openReleasesPage() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun updatePermissionDialog() {
+        PadScreens.dialog(this)
+            .setMessage(R.string.update_permission_denied)
+            .setPositiveButton(R.string.open_page) { _, _ -> openReleasesPage() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /**
+     * The launcher is in front, and an update was asked for: what became of it while the launcher's process was gone
+     * or the player was away is dealt with here (UpdateInstall). A request still waiting for the permission to
+     * install is turned into a download if it was given, and into a word to the player if it was not. A download that
+     * finished goes to the installer; one that failed is told; one still on its way is left to the receiver, which a
+     * new process has listening again from onCreate on.
+     */
+    private fun resumeUpdate() {
+        val request = prefs.pendingUpdate ?: return
+        val installed = installedVersionCode()
+        if (UpdateInstall.isInstalled(request, installed)) {
+            // The player updated another way (the system's own "Download complete" notice, say).
+            if (request.downloadId >= 0) UpdateInstall.discard(this, request.downloadId)
+            prefs.pendingUpdate = null
+            return
+        }
+        if (request.downloadId < 0) {
+            prefs.pendingUpdate = null
+            if (packageManager.canRequestPackageInstalls()) startUpdateDownload(request) else updatePermissionDialog()
+            return
+        }
+        val state = UpdateInstall.query(this, request.downloadId)
+        when (UpdateInstall.resume(request, installed, state?.first)) {
+            UpdateInstall.Outcome.INSTALL -> installDownloadedApk(request)
+            UpdateInstall.Outcome.WAIT -> Unit
+            UpdateInstall.Outcome.FAILED -> {
+                android.util.Log.w("update", "the update's download ${request.downloadId} failed (reason ${state?.second})")
+                prefs.pendingUpdate = null
+                updateFailedDialog()
+            }
+            UpdateInstall.Outcome.GONE, UpdateInstall.Outcome.INSTALLED -> prefs.pendingUpdate = null
         }
     }
 
     private fun showLastCrash(crash: String) {
-        AlertDialog.Builder(this)
+        PadScreens.dialog(this)
             .setTitle(R.string.last_crash)
             .setMessage(crash.take(4000))
             .setPositiveButton(R.string.close) { _, _ -> Trail.forgetCrash(this) }
@@ -1669,7 +1782,7 @@ class MainActivity : AppCompatActivity() {
         body.text = text
         val scroll = ScrollView(this)
         scroll.addView(body)
-        AlertDialog.Builder(this)
+        PadScreens.dialog(this)
             .setTitle(R.string.view_log)
             .setView(scroll)
             .setPositiveButton(R.string.close, null)
@@ -1726,3 +1839,13 @@ fun versionCodeOfTag(tag: String): Int {
     val parts = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)").find(tag)?.groupValues ?: return 0
     return parts[1].toInt() * 10000 + parts[2].toInt() * 100 + parts[3].toInt()
 }
+
+/**
+ * Whether a run is started only after the one-time split-screen warning: not
+ * turned off ([seen]), and two controllers or more ([pads], asked last). A
+ * level of the campaign's (a map pack's, Dlc.levels) is started for one
+ * player; a bots match on the map the player picked (BotsMap) is a
+ * multiplayer one, which a second player can join.
+ */
+internal fun warnsOfSplitScreen(title: Title, level: String, seen: Boolean, pads: () -> Int): Boolean =
+    (level.isEmpty() || title == Title.MULTIPLAYER) && !seen && pads() >= 2

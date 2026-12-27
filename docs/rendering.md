@@ -693,8 +693,33 @@ destination address, and a texture fetch of that address binds the image.
   multisampled surface ([Multisampling](#multisampling)), at the place the
   rectangle names, with nothing in between. Colour also gets an sRGB view.
   Depth is sampled through a depth-only view, since the title reads scene
-  depth as a texture; nothing reads a resolved stencil, so a copy takes the
-  depth alone.
+  depth as a texture, and a copy takes the depth alone unless the title reads
+  the stencil too (next).
+- **A depth copy read for its stencil** (`stencil_copy.h`). The console's
+  texture after a depth resolve is the surface's 32 bits a sample, depth << 8
+  | stencil: fetched as `24_8` it is the depth, fetched as `8_8_8_8` it is
+  four bytes with the stencil in blue. Advanced Warfare draws the outline
+  round a marked figure from that (`HudOutlineEnable`, `r_hudOutlineEnable`;
+  [AW-BRINGUP.md](AW-BRINGUP.md#the-outline-round-a-marked-figure)): the
+  figure's draws write the colour's number into the stencil's top three bits,
+  and a quarter-size pass fetches the scene's depth copy as `8_8_8_8` and
+  makes the colour of `floor(blue * 255 / 32)`. A view of the stencil aspect
+  is an integer texture and cannot be bound where the program samples a
+  colour, so the stencil is copied out a second time: a draw that fetches a
+  depth's copy as `8_8_8_8` is remembered with its frame
+  (`State::stencilFetched`), and the depth resolves to that destination in
+  the frames after (`kFrames`, 4) take the stencil with the depth (both
+  aspects of the copy or the blit; the first sample of a multisampled
+  surface, which every device with a depth resolve has) and copy it from the
+  copy's stencil aspect into a buffer and from the buffer into an `R8` image
+  as large as the copy (`CopyStencilOut`; no transfer goes from a stencil
+  aspect to a colour image), whose view puts it in blue with nought in the
+  other three. The `8_8_8_8` fetch is given that view in the frame it was
+  filled in; in any other, the depth's view as before, so the first frame of
+  an outline is drawn without it and no frame is drawn with an older frame's.
+  The depth's three bytes (alpha, red, green on the console) are not there:
+  nothing known reads them. A title that never fetches a depth copy so pays
+  nothing, and Advanced Warfare pays in the frames that draw an outline.
 - **The frame** is the front buffer the swap packet names (`PM4_XE_SWAP`, which
   `VdSwap` writes): a resolve destination like any other. At the swap its
   newest copy is blitted into one of four present images, run through the
@@ -901,7 +926,23 @@ executables by its instructions); its frame keeps the console's size.
 
 **Pictures made for 16:9.** A cinematic is letterboxed by the title itself:
 `R_DrawCinematicLetterboxed` draws the 16:9 video whole, as wide as the frame,
-between black bars. A 2D picture over the whole frame (a loading screen, a
+between black bars above and below. It has no bars for the sides, so over a
+frame wider than 16:9 (Modern Warfare 2's Ultrawide) it would pull the video
+out to the frame's edges, 1.25 times too wide at 20:9. There the hook on it
+(`T_R_Cinematic_DrawLetterboxed`, `render_size.cpp`) gives its three pictures
+other places: the video as tall as the frame, in its own shape, in the middle,
+and a black bar of whole pixels at each side (`render::FilmPicture`; 128 at
+each side of the 1280x576 frame, `tests/film_place_test.cpp`). Every film goes
+through that one function: the logos, a mission's loading film, a cutscene, a
+film a level plays over the whole screen. Modern Warfare 2's campaign and the
+disc's multiplayer have the hook; the updated multiplayer executable was not
+at hand to find the function in, and stretches a film still. The same function
+is called with no film (the low byte of its first argument clear) to fade the
+letterbox's two bars out over the scene after one; that call is left as the
+title draws it, bars of no height on such a frame, so no black fades over the
+picture's sides (placed at the sides they did: Review of PR #38, finding 3,
+`tests/film_hook_test.cpp`). A 2D picture over
+the whole frame (a loading screen, a
 menu's background, a full-screen overlay) would be stretched; it covers the
 frame instead: the hook on `R_DrawStretchPic` makes it as large as the frame
 and cuts what spills over, its sides on a 16:10 or 4:3 frame. It does so for a
@@ -936,7 +977,12 @@ size and the renderer draws into a part of them, from the first pixel:
 - **Which surfaces.** Those as wide in EDRAM as the scene (its width rounded
   up to 80 samples: 880 for 832x480, where the frame's are 1280), drawn at
   one sample and at the title's own size (`MW2_SCALE` off), of a format the
-  device can stretch (a blit; filtered, for colour). A pass on one has its
+  device can stretch (a blit; filtered, for colour). Where the scene is as
+  wide as the frame (a small chip's 960x540 scene under its 960x540 frame,
+  which `MW2_SCENE=console` is there) the width cannot tell them apart, and
+  the surfaces the title draws at 2x are the scene's and the 1x ones the
+  frame's (`scene_share::OfScene`, `MW2_SCENE_BY_SAMPLES`); nothing is
+  drawn smaller before a pass of the scene has been seen. A pass on one has its
   viewport and scissor taken to the part (`ToDrawnScene`), its depth
   surface's with it; a surface remembers the part its contents were last
   drawn in.
@@ -962,7 +1008,10 @@ size and the renderer draws into a part of them, from the first pixel:
   (World at War's Dome 0.944 to 1.069 of it, Modern Warfare 2's S.S.D.D.
   0.955; with the sun's shadows off, `MW2_SHADOWS=0`, 0.9992).
 - **The frame**, with the HUD and the menus, is another surface and keeps
-  its pixels.
+  its pixels. Call of Duty 4 has no such surface beside a scene the size
+  of its frame: it draws the frame's passes into the scene's own surface,
+  so a scene that takes a share is given 16 pixels narrower than the frame
+  there (`render::SceneApart`, `MW2_FRAME_APART`).
 - **Occlusion counts** of a pass drawn smaller are divided by the share of
   the title's pixels it drew, as `MW2_SCALE`'s are by the scale squared.
 - **The steps** are 92, 84, 76, 70, 64 and 58% of the scene's width and
@@ -1055,7 +1104,21 @@ The title's 2x and 4x surfaces are drawn with that many samples. The count is in
 the target, pipeline and output-library keys, rounded up to one the device
 supports for colour, depth and stencil. Multisampling needs Vulkan 1.2 and a
 `SAMPLE_ZERO` depth resolve. Without them, or under `MW2_NO_MSAA=1`, everything
-is 1x. `MW2_MSAA=<n>` forces n.
+is 1x. `MW2_MSAA=<n>` forces n, 2 to 8 and no other number (0, 1, a typo, or a
+negative that wraps are none), and such a count stands over
+`MW2_NO_MSAA=1` (`msaa::Off`, `runtime/gpu/vulkan/msaa_choice.h`, read alike by
+the renderer, `HostSamples` and the Windows launcher's `settings::Msaa`): the app
+writes `MW2_NO_MSAA=1` at Off and FXAA, and the count a player wrote in the game
+folder's `.env` (`files/game/.env`) is not read (it is not on that file's list; measured on a K56, Modern
+Warfare 2 at Off with `MW2_MSAA=4`: "multisampling off (MW2_NO_MSAA)", drawn
+at 1x). The count is read from the title's home `.env`, `files/.env` for the campaign and `files/mp/.env` for the
+multiplayer of an app with both titles (measured on a Retroid Pocket Flip 2, Modern Warfare 2 at Off with `MW2_MSAA=4`
+in `files/mp/.env`: "multisampling on: the device draws at 2x 4x ... (MW2_MSAA)", and the same in `files/.env`
+for a campaign run; [android.md](android.md#mesa-variables-and-diagnostic-switches-from-the-game-folders-env)
+has the table). World at War is whole with multisampling only on a Qualcomm Adreno (since PR #46):
+on an ARM Mali and on any other chip, or one that does not name itself, the app
+sets `MW2_MSAA` empty at every stop, so no count reaches it; on an Adreno it
+leaves `MW2_MSAA` unset except at the 4x stop, as for any other title.
 
 A multisampled image cannot be blitted, copied or sampled, so every read of
 one is a resolve. Colour goes through `vkCmdResolveImage`, which averages as
@@ -1068,6 +1131,78 @@ surface, and is copied from there, in two cases: when it lands lower in its
 image, and when the image is not yet an attachment but already holds an
 earlier resolve of the frame. The target dumps use the twin too. Sample
 positions are Vulkan's standard ones.
+
+A device need not have the title's count, and then draws the next one it has.
+A Skyth K56's Mali-G57 MC1 (driver r41p0) has 4x and 8x and no 2x, so the
+title's 2x scene is drawn at 4x there, with `MW2_NO_MSAA=0` and with
+`MW2_MSAA=2` alike; the log says which (`renderer: multisampling on: the
+device draws at 4x 8x, the title's 2x and 4x surfaces are drawn at 4x and
+4x`).
+
+**What it costs on a tile renderer**, measured 2026-12-15 on that K56 with its
+graphics clock held at 384 MHz: Modern Warfare 2, The Enemy of My Enemy
+(`af_caves`), one still view, the frames of the seconds named, runs
+alternated:
+
+| | one sample (`MW2_NO_MSAA=1`) | four (`MW2_MSAA=4`) |
+|---|---|---|
+| whole scene (`MW2_SCENE_SHARE=100`), 120 to 147 s, three runs each | 9.5 fps, 105.0 ms a frame | 6.0 fps, 167.4 ms |
+| the same, 152 to 177 s, two runs each | 10.2 fps, 98.5 ms | 6.4 fps, 157.0 ms |
+| scene at half its width (`MW2_SCENE_SHARE=50`), 152 to 177 s, three runs and one | 23.1 fps, 43.4 ms | 6.5 fps, 154.9 ms |
+| the app's defaults (the scene follows the load, down to 446x250), 152 to 177 s, two runs and one of `MW2_NO_MSAA=0` | 20.2 fps, 49.5 ms | 6.4 fps, 155.5 ms |
+
+One run each of `MW2_NO_MSAA=0` alone and of `MW2_MSAA=2` in the first row's
+seconds gave 6.0 fps (166.1 and 167.7 ms): both are 4x on that chip. The
+process's memory and the chip's were each 20 to 70 MB larger with four
+samples, in a spread of about 25 MB from run to run. The multisampled frame
+took as long with the scene at half its width as whole, so its cost there is
+not the shading of the scene's pixels. Every multisampled colour and depth
+surface is loaded and stored by each pass that draws into it, and its resolve
+is a command of its own between passes (`renderer_targets.cpp`), where a tile
+renderer wants the resolve inside the pass and the samples never written to
+memory; that is the first place to look, and it was not measured apart. An
+Adreno 740 under Turnip, which has 2x, gave up 1.7 frames a second in 78 for
+it ([android.md](android.md)).
+
+World at War's Makin drew a black picture under its overlays on the same
+phone with multisampling on, in every run whose pictures were looked at
+(`MW2_NO_MSAA=0` alone and `MW2_MSAA=4`; the whole scene, half of it and a
+third of it), where one sample showed the beach:
+8.4 fps against 3.9 in the same seconds, which is therefore not the cost of
+one view. The cause is open. A Retroid Pocket Flip 2 (Adreno 650, Turnip
+27.0.0-R2) drew Makin right at one sample, at 2x and at 4x, also with the K56's
+frame geometry and tight passes forced, so the title has no multisampled stop
+on an ARM Mali and on any other chip that is not a Qualcomm Adreno, and has them on an
+Adreno (`Title.multisamplingAdrenoOnly`, below). The other titles showed their pictures with
+`MW2_NO_MSAA=0` there, one run each with the clock free: Call of Duty 4's The
+Bog 7.8 fps for 23.4 at one sample, Modern Warfare 3's Back on the Grid 11.5
+for 26.4, and, in opening scenes that were not at the same moment in the two
+runs, Advanced Warfare 11.0 for 18.1 and Black Ops 3.7 for 18.1.
+
+The Android app's Anti-aliasing setting (Graphics, and the menu over the
+game) has these as its 2x stop (the title's counts) and its 4x stop
+(`MW2_MSAA=4`), after Off, its default, and FXAA
+([below](#edges-smoothed-on-the-way-to-the-window)); `AntiAliasing.kt` has
+the rules. The stops offered are the ones the phone's chip can draw: the
+renderer reports the chip's sample counts when a game runs
+(`nativeSampleCounts`), a multisampled stop is named by the count it is drawn
+at, and two stops that would draw the same are one, so a Mali-G57, with four
+and eight samples and no two, is offered Off, FXAA and 4x. Until a game has
+run once on the install the counts are not known, and Off and FXAA alone are
+offered. The counts are asked again each time a game starts, and the stored
+ones replaced where they differ: after a change of graphics driver (another
+one chosen, or the phone's own updated) Settings offers the stops of the
+driver before until a game has been started once, and what is drawn is right
+meanwhile, since the renderer rounds a count to one the chip has. World at
+War is offered Off and FXAA on an ARM Mali, on any other chip that is not a
+Qualcomm Adreno, and on one that does not name itself, for the black picture
+above, and a 2x or 4x stored for it draws as Off there. On a Qualcomm Adreno
+it is offered the stops the chip draws, like the other titles, and a stop
+stored for it is kept. The chip is the one the OpenGL ES driver names
+(`DeviceInfo.gpu`, read by `Gpu.parse`), the same name the resolution and
+driver settings go by, so it is known on the first start, before any game
+has run; the stops themselves are offered by the chip's counts, which are
+learned at a first game start as for the other titles.
 
 ## Anisotropic filtering
 
@@ -1248,7 +1383,11 @@ submission or a hand-off, when a thread waits for it, and after a millisecond
 in which the consumer had nothing to read. Calls come every couple of
 microseconds and the recorder is faster than that, so a recorder that spun
 until the next one never slept, and held a core; one that waited on the queue
-position itself woke at every call, because the wait spins first.
+position itself woke at every call, because the wait spins first. On Linux and
+Android the sleep and the wake are the futex system calls themselves
+(`Sleep` and `Ring` in `recorder.cpp`): libc++'s atomic wait asks for the time
+and yields for a while before it sleeps, at every one of the few sleeps a
+frame has.
 
 Draws are made in runs. On the Adreno 740 the GPU pays about 5 us for every
 hardware draw whatever its size, and each entry of a
@@ -1515,6 +1654,54 @@ phone, is not. On the devices every filter also makes the scene's stair-stepped
 edges and the grain of smoke crisper, Snapdragon GSR most (its picture looks
 painted at 720 to 1080), RCAS least at the same strength. Text and the HUD,
 which are drawn at the frame's size, gain most.
+
+### Edges smoothed on the way to the window
+
+`MW2_FXAA=1` (`sharpen.cpp`) smooths the frame's edges in the same pass: fast
+approximate anti-aliasing as Timothy Lottes published it (2009, public
+domain), written out in `shaders/sharpen.frag`. Where the texels around one
+differ in brightness by more than a sixteenth, or an eighth of the brightest,
+an edge runs through it, and the texel becomes the mean of two or four taps
+along the edge: four taps where nothing differs, eight on an edge. With
+`MW2_SHARPEN` as well the frame is smoothed first and sharpened around that.
+It works on the finished frame, so text and the HUD are smoothed with the
+scene, and it needs no multisampled surface. The log says `sharpen: the frame
+goes to the window with its edges smoothed (FXAA)`. The Android app's
+Anti-aliasing setting has it as its FXAA stop, off by default.
+
+**What it costs**, measured 2026-12-15 on a Skyth K56 (Mali-G57 MC1, a 960x540
+image for the window) with its graphics clock held at 384 MHz: Modern Warfare
+2, The Enemy of My Enemy, one still view, 152 to 177 s of alternated runs,
+with the scene at half its width (`MW2_SCENE_SHARE=50`) and with the app's
+defaults (the scene follows the load):
+
+| | frames a second | ms a frame | the chip's ms a frame | 99th percentile of the frames, ms |
+|---|---|---|---|---|
+| half scene, copy | 23.20, 23.19, 22.82 | 43.10, 43.12, 43.83 | 42.8, 42.9, 43.2 | 51.7, 51.8, 51.9 |
+| half scene, `MW2_FXAA=1` | 21.97, 22.11, 22.03 | 45.51, 45.24, 45.39 | 45.2, 45.5, 45.5 | 67.4, 67.0, 67.2 |
+| defaults, copy | 20.22, 20.18 | 49.45, 49.55 | 49.7, 49.6 | 67.1, 65.6 |
+| defaults, `MW2_FXAA=1` | 19.67, 19.69 | 50.83, 50.79 | 51.4, 51.9 | 68.4, 68.3 |
+
+1.3 to 2.0 ms a frame in these runs. Three later sets of the same view cost a
+little more: 1.6 and 2.2 ms with the defaults, and 2.0 to 2.5, 1.7 to 2.2
+and 2.1 to 2.8 ms in the half scene. So 1.3 to 2.8 ms a frame, a fortieth to
+a sixteenth of the rate, where four samples cost 106 to 112 ms in the same
+view ([Multisampling](#multisampling)).
+In the half scene the 99th percentile of the frame times rose from about 52
+ms to about 67 ms, about one refresh of the 60 Hz screen, for 2 ms in the
+mean; why was not looked into. Memory was the same within the spread from
+run to run.
+
+**What it gains**, in the pictures of those runs: the steps along the rifle
+scope's slanted edge are blended into a slope where the copy shows each step,
+and the whole picture is slightly softer. Four samples keep the fine detail
+and leave finer steps.
+
+The game's own small text pays for it on that phone. In the pause menu and
+the HUD's lines of the same view, letters a texel or two wide lose parts of
+their strokes (`Resume Game`, `Checkpoint Reached.`), and the steps of
+brightness across those blocks of text fall by 19 to 28%. Every word stays
+readable, and sharpening on top does not bring the strokes back.
 
 ### Not built, and built and not kept (November 2026)
 
@@ -1881,6 +2068,35 @@ skipped all the same; `MW2_STAND_IN=0` is the old way. On the Thor, five
 fresh `aw-shadows` runs: no part of the weapon skipped and none black or
 cyan in the frame strips around each change, at 117.8 to 118.4 frames a
 second (v0.1.15: 117.6) in the four without the window's 250 ms stalls.
+
+World at War, as every title of the engine, draws the surfaces of the world in
+view that share a material as one, over the run of indices they lie in, and the
+run changes as the view moves. An object of the frame before is then there
+under other indices: with the exact ones asked for, each run that changed while
+a new set of shaders was compiling was skipped, and stayed skipped, for it was
+then not in the next frame's record either. So where no draw has the same
+indices, the one of the same output state and first vertex that shares the most
+of them stands in (`stand_in::Merged`): surfaces two runs share are the same in
+the same material. Not for what is blended (`stand_in::MayMerge`): sprites and
+marks take new places in one buffer every frame. What is not blended is merged
+whether or not it writes the depth: Modern Warfare 2 draws the world in colour
+over a depth it laid down before, testing that depth and writing none, and with
+the depth writers only its changed runs were skipped there and stayed skipped,
+black holes in the ground for about 15 frames after the shadows came on. A surface that was not in view the frame
+before has nothing to stand in for it: it is skipped until its pipeline is
+built, and is black where nothing is drawn behind it. On the Flip 2 that was
+seen for 2 to 5 frames as the view turned while the sun's shadows came on.
+
+Most of those are not left to that in World at War. A material's technique set
+names what it is drawn with under the sun's shadows next to what it is drawn
+with without them, and the zone loader's hook (`runtime/waw_shadow_techniques.cpp`)
+hands both to the renderer. The shadows come on after 30 calm seconds
+(`runtime/adaptive.h`); from the sixth on, the shadowed pipeline of every one
+the run has drawn with is asked of the warm-up's threads (`PrepareShadows`),
+and the shadows wait for them, up to a minute longer. A material that had not
+been drawn yet when they came on is still skipped until it is built, as one new
+to the run is with no switch. Shadows the player or `MW2_SHADOWS=1` puts on do
+not wait.
 
 The consumer builds none of the others itself. It did once a draw had been
 skipped for 20 frames, one pipeline a frame, behind a single worker

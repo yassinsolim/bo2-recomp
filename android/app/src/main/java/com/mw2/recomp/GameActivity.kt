@@ -23,6 +23,8 @@ import android.os.Process
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.Display
 import android.view.KeyEvent
@@ -41,13 +43,14 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -66,7 +69,7 @@ import kotlin.math.roundToInt
  * the process is instant, cannot fail, and cannot crash -- and the launcher,
  * in the other process, is still there afterwards.
  */
-class GameActivity : AppCompatActivity(), NativeListener {
+class GameActivity : PadActivity(), NativeListener {
 
     /**
      * The title this run is: the one whose library the process loaded
@@ -105,13 +108,20 @@ class GameActivity : AppCompatActivity(), NativeListener {
     /**
      * The titles whose field of view is the runtime's own (MW2_FOV): the
      * multiplayers of Modern Warfare 3 and Advanced Warfare, whose scripts
-     * put cg_fov back at every spawn. Advanced Warfare's campaign keeps
-     * cg_fov: with the runtime's at the app's 85 degrees Induction's drop
+     * put cg_fov back at every spawn, and Modern Warfare 2's multiplayer
+     * (mw2#15), whose scripts do the same and whose aim assist keeps the
+     * pad's turn rates scaled by the view (title.h, the disc block). The
+     * campaigns keep cg_fov: Modern Warfare 2's scripts walk it for real
+     * (the climbs and the cinematics, field_of_view.cpp), and with the
+     * runtime's at the app's 85 degrees Advanced Warfare's Induction drop
      * failed at the squad mate's prompt on both phones, run after run, where
-     * it passes with cg_fov (tools/visualqa, aw-campaign).
+     * it passes with cg_fov (tools/visualqa, aw-campaign). Modern Warfare 2's
+     * by Title.isMw2, not isMw2Multiplayer, which every multiplayer but Modern
+     * Warfare 3's is: Call of Duty 4's and World at War's have no T_CG_ViewFov
+     * (title.h) for MW2_FOV to scale, and keep cg_fov.
      */
     private val fovIsRuntimes: Boolean
-        get() = isMw3Multiplayer || (Title.isAw && isMultiplayer) || Title.isBo1
+        get() = isMw3Multiplayer || (Title.isAw && isMultiplayer) || Title.isBo1 || (Title.isMw2 && isMultiplayer)
 
     /** What the other title left for this run (RunRequest), as hexadecimal. */
     private var launchData = ""
@@ -135,8 +145,9 @@ class GameActivity : AppCompatActivity(), NativeListener {
     private lateinit var root: FrameLayout
     private lateinit var hudContainer: FrameLayout
     private lateinit var statsText: TextView
-    private lateinit var hudExpandedCard: LinearLayout
+    private lateinit var hudExpandedCard: BoundedHeightLinearLayout
     private lateinit var hudExpandedText: TextView
+    private lateinit var hudCloseButton: TextView
     private var hudIsExpanded = false
     private lateinit var menuButton: Button
     // Over the black screen while Compile shaders at boot runs (BootCompile).
@@ -221,6 +232,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
     }
 
     private var cachedRendererInfo = ""
+    private var sampleCountsKept = false
 
     private var cpuUsagePercent = -1f
     private var lastCpuTotal = 0L
@@ -305,29 +317,157 @@ class GameActivity : AppCompatActivity(), NativeListener {
         cpuUsagePercent = -1f
     }
 
-    private fun getDeviceTemp(): Float {
-        var fallbackTemp = 0f
-        for (i in 0..19) {
-            val typeFile = File("/sys/class/thermal/thermal_zone$i/type")
-            val tempFile = File("/sys/class/thermal/thermal_zone$i/temp")
-            if (tempFile.exists()) {
-                try {
-                    val raw = tempFile.readText().trim().toLongOrNull() ?: continue
-                    val c = if (raw > 1000) raw / 1000f else raw.toFloat()
-                    if (c in 20.0f..105.0f) {
-                        val typeName = if (typeFile.exists()) typeFile.readText().trim().lowercase() else ""
-                        if (typeName.contains("cpu") || typeName.contains("soc") ||
-                            typeName.contains("ap") || typeName.contains("tsens") ||
-                            typeName.contains("mtktscpu")) {
-                            return c
-                        }
-                        if (fallbackTemp == 0f) fallbackTemp = c
-                    }
-                } catch (_: Exception) {}
+    /** The cut-out of the screen, in pixels, as the window last told (the counter keeps clear of it). */
+    private var cutout = StatsPlace.Insets.NONE
+
+    /** What the counter's container was last laid out as, so that a layout that changes nothing does nothing. */
+    private var statsFrame: StatsPlace.Frame? = null
+
+    /**
+     * Puts the counter where the player chose (Settings, or the game's menu), clear of the cut-out and,
+     * at the top corner on the Menu button's side, of that button; the open card as wide as the screen
+     * has room for (StatsPlace.frame).
+     */
+    private fun applyStatsPlace() {
+        val parent = hudContainer.parent as? View ?: return
+        val width = parent.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val height = parent.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val menuReserve = if (menuButton.visibility == View.VISIBLE) pad(6) + (menuButton.width.takeIf { it > 0 } ?: pad(64)) else 0
+        val frame = StatsPlace.frame(
+            prefs.statsPlace.place, resources.displayMetrics.density, width, height, cutout, menuReserve,
+            parent.layoutDirection != View.LAYOUT_DIRECTION_RTL,
+        )
+        val spot = if (hudIsExpanded) null else clearPillSpot(frame, width, height)
+        if (frame == statsFrame && spot == statsSpot) return
+        statsFrame = frame
+        statsSpot = spot
+        val across = when (frame.horizontal) {
+            StatsPlace.Horizontal.LEFT -> Gravity.LEFT
+            StatsPlace.Horizontal.CENTER -> Gravity.CENTER_HORIZONTAL
+            StatsPlace.Horizontal.RIGHT -> Gravity.RIGHT
+        }
+        val down = if (frame.vertical == StatsPlace.Vertical.TOP) Gravity.TOP else Gravity.BOTTOM
+        hudContainer.layoutParams = if (spot == null) {
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, across or down,
+            ).apply { leftMargin = frame.leftPx; topMargin = frame.topPx; rightMargin = frame.rightPx; bottomMargin = frame.bottomPx }
+        } else {
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.LEFT or Gravity.TOP,
+            ).apply { leftMargin = spot.left; topMargin = spot.top }
+        }
+        hudExpandedCard.layoutParams = (hudExpandedCard.layoutParams as FrameLayout.LayoutParams).apply { this.width = frame.cardWidthPx }
+        hudExpandedCard.maxHeightPx = frame.cardMaxHeightPx
+    }
+
+    /** Where the closed pill was last moved to, clear of the touch controls; null where it stands at its place. */
+    private var statsSpot: Spot? = null
+
+    /**
+     * Where the closed pill goes so that it lies over no visible touch control and not over the Menu button
+     * (PillSpotter: chosen for the widest text seen since the place, the controls or the screen changed, so that
+     * it does not move as the text comes and goes), or null where its place is already clear. The open card is not moved: it is drawn above
+     * the touch layer and the Menu button, so it may cover them while the player has it open.
+     */
+    private fun clearPillSpot(frame: StatsPlace.Frame, width: Int, height: Int): Spot? {
+        val pillWidth = statsText.width
+        val pillHeight = statsText.height
+        if (pillWidth <= 0 || pillHeight <= 0) return null
+        val density = resources.displayMetrics.density
+        val keepouts = ArrayList<Keepout>()
+        if (overlay.visibility == View.VISIBLE && !overlay.editing) {
+            // A little room beyond each button's edge, so that the pill does not touch it.
+            val slack = 2f * density
+            for (control in overlay.layout.elements) {
+                if (!control.visible || control.kind == ControlKind.LOOK) continue
+                keepouts += Keepout.disc(control.xFrac * width, control.yFrac * height, control.sizeDp * density * 0.5f, slack)
             }
         }
-        if (fallbackTemp > 0f) return fallbackTemp
+        if (menuButton.visibility == View.VISIBLE && menuButton.width > 0) {
+            keepouts += Keepout(
+                menuButton.left.toFloat(), menuButton.top.toFloat(), menuButton.right.toFloat(), menuButton.bottom.toFloat(),
+                StatsPlace.GAP_DP * density * 0.5f,
+            )
+        }
+        val area = Area(
+            cutout.left + pad(StatsPlace.SIDE_DP), cutout.top + pad(StatsPlace.TOP_DP),
+            width - cutout.right - pad(StatsPlace.SIDE_DP), height - cutout.bottom - pad(StatsPlace.BOTTOM_DP),
+        )
+        return pillSpotter.spot(frame, pillWidth, pillHeight, width, height, area, keepouts)
+    }
 
+    /** Remembers the widest pill seen, so that the pill does not hop as its text comes and goes. */
+    private val pillSpotter = PillSpotter()
+
+    /** Opens the performance card (the pill goes) or closes it (the pill comes back, clear of the touch controls). */
+    private fun setStatsExpanded(open: Boolean) {
+        hudIsExpanded = open
+        // The focus is blocked before the card goes and let in after it has come (StatsFocus).
+        if (!open) StatsFocus.apply(hudContainer, hudCloseButton, open = false)
+        hudExpandedCard.visibility = if (open) View.VISIBLE else View.GONE
+        statsText.visibility = if (open) View.GONE else View.VISIBLE
+        if (open) StatsFocus.apply(hudContainer, hudCloseButton, open = true)
+        applyStatsPlace()
+    }
+
+    /**
+     * The chip's and the graphics chip's heat: one read of the thermal zones ([ThermalZones]) on a thread of its
+     * own, found once and then only the zones that matter. The stats tick shows what it last got and does no
+     * file read itself.
+     */
+    private val thermalZones = ThermalZones(ThermalZones.sysfs())  // touched on the thermal thread only
+
+    /** The last readings, and whether one has finished: the card says "not readable" only of a read that came back empty, not of one still to come. */
+    @Volatile private var gpuTempC: Float? = null
+    @Volatile private var deviceTempC = 0f
+    @Volatile private var thermalRead = false
+    private val thermalBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val thermalThread by lazy {
+        java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "thermal").apply { isDaemon = true } }
+    }
+
+    /** One read of the zones, on the thermal thread. The chip's figure is the battery's where no zone gave one; 0 where there is none. */
+    private fun readThermal(): Float {
+        val now = thermalZones.read()
+        gpuTempC = now.gpu
+        val chip = now.chip ?: batteryTempC()
+        deviceTempC = chip
+        thermalRead = true
+        return chip
+    }
+
+    /** Starts one read on the thermal thread (none if the last is still running); the stats tick shows what it last got. */
+    private fun refreshThermal() {
+        if (!thermalBusy.compareAndSet(false, true)) return
+        thermalThread.execute {
+            try {
+                readThermal()
+            } catch (_: Throwable) {
+                gpuTempC = null
+                deviceTempC = 0f
+                thermalRead = true
+            } finally {
+                thermalBusy.set(false)
+            }
+        }
+    }
+
+    /** The whole phone's heat state in words (Android 10 and later, open to every app), or null where there is none. */
+    private fun heatState(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val status = getSystemService(PowerManager::class.java)?.currentThermalStatus ?: return null
+        val word = when (GpuHeat.statusLevel(status) ?: return null) {
+            0 -> R.string.heat_none
+            1 -> R.string.heat_light
+            2 -> R.string.heat_moderate
+            3 -> R.string.heat_severe
+            else -> R.string.heat_critical
+        }
+        return getString(R.string.hud_heat, getString(word))
+    }
+
+    /** The battery's own sensor, for a phone that lets the app read no chip zone: the sticky broadcast, no file; 0 where there is none. */
+    private fun batteryTempC(): Float {
         try {
             val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
             val batteryIntent = registerReceiver(null, filter)
@@ -376,6 +516,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
                 watchPicture()
                 showBootCompile()
                 followHeldRate()
+                keepSampleCounts()
                 measureBestLooking()
                 perfSession?.tick()
             }
@@ -427,7 +568,8 @@ class GameActivity : AppCompatActivity(), NativeListener {
                 }
 
                 if (hudIsExpanded) {
-                    val temp = getDeviceTemp()
+                    refreshThermal()
+                    val temp = deviceTempC
                     val (appMb, totalMb) = getMemoryStats()
                     val (battTemp, isCharging, battPct) = getBatteryStats()
                     val notKnown = getString(R.string.hud_not_known)
@@ -446,7 +588,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
 
                     val ramStr = if (totalMb > 0) getString(R.string.hud_ram_value, appMb, totalMb)
                                  else if (appMb > 0) "$appMb MB" else notKnown
-                    val cpuTempStr = if (temp > 0f) String.format(Locale.US, "%.0f°C", temp) else notKnown
+                    val cpuTempStr = if (!thermalRead) "…" else if (temp > 0f) String.format(Locale.US, "%.0f°C", temp) else notKnown
 
                     hudExpandedText.text = buildString {
                         fun line(text: String) = append("  ").append(text).append('\n')
@@ -459,10 +601,12 @@ class GameActivity : AppCompatActivity(), NativeListener {
                         append(getString(R.string.hud_section_cpu)).append('\n')
                         line(getString(R.string.hud_cpu, cpuStr, Runtime.getRuntime().availableProcessors()))
                         line(getString(R.string.hud_thermal, cpuTempStr, battStr))
+                        heatState()?.let { line(it) }
                         append('\n')
 
                         append(getString(R.string.hud_section_gpu)).append('\n')
                         line(getString(R.string.hud_device, devName))
+                        line(getString(R.string.hud_gpu_temp, if (!thermalRead) "…" else gpuTempC?.let { String.format(Locale.US, "%.0f°C", it) } ?: getString(R.string.hud_gpu_temp_unread)))
                         line(getString(R.string.hud_backend, renderMode))
                         line(getString(R.string.hud_textures, texMb, tcMode))
                         if (shaders != null) {
@@ -636,7 +780,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
             R.string.renderer_failed_message, reason, DeviceInfo.gpu(this),
             driver.ifEmpty { getString(R.string.driver_system) }, advice,
         )
-        val builder = AlertDialog.Builder(this)
+        val builder = PadScreens.dialog(this)
             .setTitle(if (mayWait) R.string.no_picture_yet else R.string.renderer_failed)
             .setMessage(message)
             .setCancelable(false)
@@ -712,7 +856,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
             R.string.renderer_failed_message, getString(if (noise) R.string.picture_noise else R.string.picture_flat),
             DeviceInfo.gpu(this), driver.ifEmpty { getString(R.string.driver_system) }, advice,
         )
-        val builder = AlertDialog.Builder(this)
+        val builder = PadScreens.dialog(this)
             .setTitle(R.string.picture_wrong_title)
             .setMessage(message)
             .setCancelable(false)
@@ -747,7 +891,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
         NativeBridge.nativeLog(true, "title: the game's own code stopped while starting: for $quiet s it has asked for no controller, read nothing of a fastfile and drawn nothing new," +
             " and what its renderer presents was one colour for 60 s (${frameWatch.counts()}; ${pictureLook[6]} draws);" +
             " not held against the driver [$runDriverId]")
-        val dialog = AlertDialog.Builder(this)
+        val dialog = PadScreens.dialog(this)
             .setTitle(R.string.title_stopped_title)
             .setMessage(getString(R.string.title_stopped_message, quiet))
             .setCancelable(false)
@@ -805,7 +949,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
         val notice = prefs.driverNotice
         if (notice.isEmpty()) return
         prefs.driverNotice = ""
-        AlertDialog.Builder(this)
+        PadScreens.dialog(this)
             .setTitle(R.string.graphics_driver)
             .setMessage(notice)
             .setPositiveButton(R.string.close) { _, _ -> goFullscreen() }
@@ -820,6 +964,14 @@ class GameActivity : AppCompatActivity(), NativeListener {
      * on a phone nobody here has can send instead of "it lags".
      */
     private fun sharePerformance() {
+        // The chip's heat is read on the thermal thread, as the card's is: the menu click does no file reads.
+        thermalThread.execute {
+            val chip = try { readThermal() } catch (_: Throwable) { 0f }
+            runOnUiThread { if (!isFinishing && !isDestroyed) sharePerformanceReport(chip) }
+        }
+    }
+
+    private fun sharePerformanceReport(chipC: Float) {
         val (appMb, totalMb) = getMemoryStats()
         val (batteryTemp, charging, battery) = getBatteryStats()
         val shown = shownDisplay()
@@ -839,12 +991,25 @@ class GameActivity : AppCompatActivity(), NativeListener {
             append(String.format(Locale.US, "now: %.0f FPS shown; app memory %d MB of %d MB\n", statsValues[0], appMb, totalMb))
             append(String.format(
                 Locale.US, "heat: chip %.0f C, battery %.1f C at %d%%%s\n",
-                getDeviceTemp(), batteryTemp, battery, if (charging) " (charging)" else "",
+                chipC, batteryTemp, battery, if (charging) " (charging)" else "",
             ))
         }
         // In the run's log too, so that a log shared later carries it.
         text.lineSequence().filter { it.isNotBlank() }.forEach { NativeBridge.nativeLog(false, it) }
         LogShare.share(this, text)
+    }
+
+    /**
+     * What the graphics chip can multisample at, asked of the renderer once it is up and kept for the settings,
+     * whose own process has none: the Anti-aliasing setting offers the stops this chip draws
+     * (AntiAliasing.offered).
+     */
+    private fun keepSampleCounts() {
+        if (sampleCountsKept) return
+        val counts = NativeBridge.nativeSampleCounts()
+        if (counts == 0) return
+        sampleCountsKept = true
+        if (prefs.sampleCounts != counts) prefs.sampleCounts = counts
     }
 
     /**
@@ -1008,6 +1173,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
             return
         }
         started = true
+        startSocial()
         // How to open the menu, change settings and quit, until the player
         // has asked not to be told again.
         help.openUnlessSeen()
@@ -1026,6 +1192,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
         // A title with the runtime's field of view has it from the start
         // (applyOptions).
         if (!fovIsRuntimes) handler.postDelayed({ if (started) applyFov() }, 2500)
+        if (socialPages != null) handler.postDelayed(socialTick, SOCIAL_TICK_MS)
     }
 
     // ---- the screen ---------------------------------------------------------
@@ -1072,7 +1239,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
         // whatever a saved layout says.
         overlay.layout.find("talk")?.visible = voiceChat && prefs.voicePushToTalk
         overlay.visibility = if (prefs.touchControls) View.VISIBLE else View.GONE
-        overlay.onLayoutEdited = { overlay.layout.save(this) }
+        overlay.onLayoutEdited = { overlay.layout.save(this); applyStatsPlace() }
         overlay.onSelectionChanged = { editPanel?.show(it) }
         overlay.onMenuChord = { if (started && !overlay.editing && !menu.isOpen) showMenu() }
         root.addView(
@@ -1084,6 +1251,11 @@ class GameActivity : AppCompatActivity(), NativeListener {
 
         hudContainer = FrameLayout(this)
         hudContainer.visibility = if (prefs.showStats) View.VISIBLE else View.GONE
+        // The counter and its card are for a finger. A key from a device the game did not take as a controller is
+        // Android's to move the focus with: left from the Menu button landed on the pill, and A then opened the card
+        // over the game (Skyth K56, keys sent with `input gamepad keyevent`). The focus stays off the pill; the open
+        // card lets it in, or its Close and Console could not be reached by keys (setStatsExpanded, StatsFocus).
+        hudContainer.descendantFocusability = StatsFocus.descendants(open = false)
 
         statsText = TextView(this)
         statsText.setTextColor(Color.argb(245, 255, 236, 214))
@@ -1096,11 +1268,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
             setStroke(pad(1), Color.argb(170, 255, 122, 26))
         }
         statsText.background = pillBg
-        statsText.setOnClickListener {
-            hudIsExpanded = true
-            statsText.visibility = View.GONE
-            hudExpandedCard.visibility = View.VISIBLE
-        }
+        statsText.setOnClickListener { setStatsExpanded(true) }
         hudContainer.addView(
             statsText,
             FrameLayout.LayoutParams(
@@ -1109,7 +1277,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
             )
         )
 
-        hudExpandedCard = LinearLayout(this).apply {
+        hudExpandedCard = BoundedHeightLinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val cardBg = GradientDrawable().apply {
                 setColor(Color.argb(235, 20, 20, 23))
@@ -1119,11 +1287,9 @@ class GameActivity : AppCompatActivity(), NativeListener {
             background = cardBg
             setPadding(pad(14), pad(10), pad(14), pad(10))
             visibility = View.GONE
-            setOnClickListener {
-                hudIsExpanded = false
-                hudExpandedCard.visibility = View.GONE
-                statsText.visibility = View.VISIBLE
-            }
+            setOnClickListener { setStatsExpanded(false) }
+            // A tap anywhere on it closes it; the key focus is for Close, Console and the text, which show it.
+            isFocusable = false
         }
 
         val hudHeader = LinearLayout(this).apply {
@@ -1135,37 +1301,51 @@ class GameActivity : AppCompatActivity(), NativeListener {
             setTextColor(Color.argb(255, 255, 122, 26))
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
+            // One line in every language: the longest (Russian, 18 letters) shrinks to fit beside the two
+            // buttons and, at its smallest, is cut with an ellipsis; it never wraps to a second line.
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setAutoSizeTextTypeUniformWithConfiguration(7, 11, 1, TypedValue.COMPLEX_UNIT_SP)
         }
-        val hudCollapseBtn = TextView(this).apply {
+        hudCloseButton = TextView(this).apply {
             text = "  " + getString(R.string.hud_close)
+            setSingleLine(true)
             setTextColor(Color.argb(200, 148, 163, 184))
             textSize = 10f
             typeface = Typeface.MONOSPACE
-            setOnClickListener {
-                hudIsExpanded = false
-                hudExpandedCard.visibility = View.GONE
-                statsText.visibility = View.VISIBLE
-            }
+            setOnClickListener { setStatsExpanded(false) }
         }
         val hudConsoleBtn = TextView(this).apply {
             text = " " + getString(R.string.hud_console)
             setTextColor(Color.argb(230, 245, 158, 11))
             textSize = 10f
             typeface = Typeface.MONOSPACE
+            setSingleLine(true)
             setOnClickListener { showConsoleDialog() }
         }
         hudHeader.addView(hudTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         hudHeader.addView(hudConsoleBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        hudHeader.addView(hudCollapseBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        hudHeader.addView(hudCloseButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         hudExpandedCard.addView(hudHeader)
 
         hudExpandedText = TextView(this).apply {
             setTextColor(Color.argb(240, 226, 232, 240))
             textSize = 9.5f
             typeface = Typeface.MONOSPACE
-            setPadding(0, pad(6), 0, 0)
+            // The always-visible scrollbar sits on the end side (right; left in Arabic and Hebrew): keep the lines clear of it.
+            setPaddingRelative(0, pad(6), pad(8), 0)
+            // A tap on the text closes the card, as a tap on the card did before the text could scroll
+            // (a ScrollView takes the touch, so the card's own listener no longer hears it).
+            setOnClickListener { setStatsExpanded(false) }
         }
-        hudExpandedCard.addView(hudExpandedText)
+        // The card is as tall as the screen allows (StatsPlace.frame): what does not fit scrolls under the title.
+        val hudScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            isScrollbarFadingEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(hudExpandedText, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        hudExpandedCard.addView(hudScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         hudContainer.addView(
             hudExpandedCard,
@@ -1175,15 +1355,13 @@ class GameActivity : AppCompatActivity(), NativeListener {
             )
         )
 
-        root.addView(
-            hudContainer,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.START,
-            ).apply { topMargin = pad(6); marginStart = pad(8) }
-        )
-
+        // The Menu button is added before the counter, so that the open card is above it and the Menu button
+        // cannot be drawn over (or take a tap meant for) the card's Close.
         menuButton = smallButton(getString(R.string.menu)) { showMenu() }
+        // A Button lifts itself by its default elevation, which draws it (and takes touches) above siblings added after it:
+        // flat, it stays under the counter's pill and card by order alone.
+        menuButton.stateListAnimator = null
+        menuButton.elevation = 0f
         root.addView(
             menuButton,
             FrameLayout.LayoutParams(
@@ -1192,6 +1370,14 @@ class GameActivity : AppCompatActivity(), NativeListener {
             ).apply { topMargin = pad(6); marginEnd = pad(6) }
         )
         applyMenuButton()
+
+        root.addView(
+            hudContainer,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START,
+            ).apply { topMargin = pad(6); marginStart = pad(8) }
+        )
 
         bootCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1229,13 +1415,31 @@ class GameActivity : AppCompatActivity(), NativeListener {
         )
 
         setContentView(root)
+        // The counter keeps clear of a camera cut-out: its width is not in the layout otherwise, with the bars hidden.
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            cutout = StatsPlace.Insets(cut.left, cut.top, cut.right, cut.bottom)
+            applyStatsPlace()
+            insets
+        }
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyStatsPlace() }
+        menuButton.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyStatsPlace() }
+        // The pill's width changes with its text: where it stands is worked out again at its new size.
+        statsText.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyStatsPlace() }
+        applyStatsPlace()
     }
+
+    /**
+     * The screen where the Screen setting's Ultrawide stop is offered (PictureShape.ultrawideScreen): null in
+     * a title that takes no frame of another shape and on a screen no wider than 16:9.
+     */
+    private val ultrawideScreen: Pair<Int, Int>? by lazy { PictureShape.ultrawideScreen(this) }
 
     /**
      * The picture shape the runtime was started with: the switch is read when the game starts, so a
      * change made in Settings meanwhile waits for the next start.
      */
-    private val pictureShapeOfRun: Int by lazy { prefs.pictureShape }
+    private val pictureShapeOfRun: Int by lazy { PictureShape.shapeOfRun(prefs.pictureShape, ultrawideScreen != null) }
 
     /**
      * Whether the phone's graphics chip is a Mali, where the Resolution scale sizes the 3D scene and not the
@@ -1243,11 +1447,14 @@ class GameActivity : AppCompatActivity(), NativeListener {
      */
     private val onMali: Boolean by lazy { ResolutionScale.isMali(DeviceInfo.gpu(this)) }
 
-    /** The pixels the renderer is given: the view's, times the resolution setting (Prefs.surfaceScale). */
+    /**
+     * The pixels the renderer is given: the view's, times the resolution setting (Prefs.surfaceScale). An
+     * Ultrawide run's picture has the screen's shape already: it is not stretched, whatever is chosen meanwhile.
+     */
     private fun surfaceSize(): Pair<Int, Int> {
         val scale = prefs.surfaceScale
         val height = max(240, (surfaceView.height * scale).roundToInt())
-        val width = if (prefs.fillScreen) {
+        val width = if (prefs.fillScreen && pictureShapeOfRun != PictureShape.ULTRAWIDE) {
             max(320, (height * PictureShape.surfaceAspect(pictureShapeOfRun, Title.hasPictureShape)).roundToInt())
         } else max(320, (surfaceView.width * scale).roundToInt())
         return width to height
@@ -1320,7 +1527,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
         scroll.addView(chipRow)
         container.addView(scroll)
 
-        AlertDialog.Builder(this)
+        PadScreens.dialog(this)
             .setTitle(R.string.console_title)
             .setView(container)
             .setPositiveButton(R.string.console_run) { _, _ ->
@@ -1409,7 +1616,9 @@ class GameActivity : AppCompatActivity(), NativeListener {
             NativeBridge.nativeSetOption("MW2_NET_LINK", "1")
         }
         NativeBridge.nativeSetOption("MW2_NO_AUDIO", if (prefs.audioEnabled) "" else "1")
-        NativeBridge.nativeSetOption("MW2_NO_MSAA", if (prefs.multisampling) "" else "1")
+        for ((name, value) in AntiAliasing.switches(prefs.antiAliasing, prefs.multisampling)) {
+            if (value != null) NativeBridge.nativeSetOption(name, value) else android.system.Os.unsetenv(name)
+        }
         // Best looking draws at twice the size in a title measured to hold
         // it, which is settled now; what the run starts with is kept for
         // the measuring (measureBestLooking).
@@ -1419,6 +1628,21 @@ class GameActivity : AppCompatActivity(), NativeListener {
         runStartedAt = prefs.fpsLimit
         prefs.graphicsSummary().take(3).forEach { NativeBridge.nativeLog(false, "graphics: $it") }
         NativeBridge.nativeSetOption("MW2_SCALE", prefs.renderScale.toString())
+        val adreno6xx = FrameRates.adreno6xxChip
+        // The picture's shape (runtime/render_size.cpp), read at the title's
+        // start: the 4:3 mode, or the frame of a wide screen's shape and the
+        // scene under it, which the scene setting below may ask whole. Taken
+        // out of the environment for 16:9, so no run inherits another's
+        // frame; not set empty, which would hide the player's own in the title's
+        // .env (`files/.env` campaign, `files/mp/.env` multiplayer; runtime/settings.cpp).
+        // The small chip is the setting's, else the .env's MW2_SMALL_GPU (the runtime's own source for it), else the chip's.
+        val smallChip = EnvFile.smallChip(
+            prefs.smallGpu, EnvFile.value(File(title.home(File(prefs.gameDirectory)), ".env"), "MW2_SMALL_GPU"),
+        ) { prefs.smallChip }
+        PictureShape.forRun(prefs.pictureShape, Title.hasPictureShape, ultrawideScreen, smallChip, adreno6xx)
+            .forEach { (name, value) ->
+                if (value != null) NativeBridge.nativeSetOption(name, value) else android.system.Os.unsetenv(name)
+            }
         // The 3D scene: left to the runtime it follows the load; whole, it
         // is the console's on every chip; smaller, one fixed share of it. On
         // a Mali the Resolution scale is its size (ResolutionScale).
@@ -1446,10 +1670,6 @@ class GameActivity : AppCompatActivity(), NativeListener {
         // Unset leaves it to the runtime: a Mali of one or two shader cores.
         if (prefs.smallGpu != 0) {
             NativeBridge.nativeSetOption("MW2_SMALL_GPU", if (prefs.smallGpu == 1) "1" else "0")
-        }
-        // The 4:3 picture (runtime/render_size.cpp), read at the title's start.
-        PictureShape.forRun(prefs.pictureShape, Title.hasPictureShape).forEach { (name, value) ->
-            NativeBridge.nativeSetOption(name, value)
         }
         // The scheduler's utilization clamp on the game thread: on where the
         // player asked, and only on the Adreno 6xx gen1 class that shows the
@@ -1541,7 +1761,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
         // (Title.coopOnline).
         if (hasNetwork) {
             NetworkSwitches.forRun(
-                prefs.networkMode, prefs.relayAddress,
+                prefs.networkMode, prefs.relayAddress, prefs.relayKnownAddress,
                 bo3 = Title.isBo3, mw3Multiplayer = isMw3Multiplayer, liveSignIn = prefs.liveSignIn,
             ).forEach { (name, value) -> NativeBridge.nativeSetOption(name, value) }
         }
@@ -1550,6 +1770,8 @@ class GameActivity : AppCompatActivity(), NativeListener {
         DebugOptions.apply(this)
         applyLook()
         NativeBridge.nativePadEnabled(prefs.gamepadEnabled)
+        swapInUse.changedTo(prefs.swapFaceButtons)
+        logFaceButtonSwap()
     }
 
     private data class SeedCounts(val magic: Int, val version: Int, val shaders: Int, val pipelines: Int)
@@ -1630,6 +1852,8 @@ class GameActivity : AppCompatActivity(), NativeListener {
      * own pause does that, and a setting is seen as it changes.
      */
     private fun showMenu() {
+        // The open performance card would stay up behind the menu.
+        if (hudIsExpanded) setStatsExpanded(false)
         // The pads' events are the menu's from here, and the game would
         // never see what is held now come up.
         pads.release()
@@ -1646,6 +1870,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
             GameMenu.Entry(getString(R.string.edit_controls)) { menu.close(); beginEditing() },
             GameMenu.Entry(getString(R.string.menu_look)) { menu.push(lookPage()) },
             GameMenu.Choice(getString(R.string.menu_gamepad), onOff(), if (prefs.gamepadEnabled) 1 else 0) { setGamepad(it == 1) },
+            GameMenu.Choice(getString(R.string.swap_face_buttons), onOff(), if (prefs.swapFaceButtons) 1 else 0) { setSwapFaceButtons(it == 1) },
         )
         // The Live lobby's invitations: MW2's and Call of Duty 4's, and
         // MW3's when it is signed in, which through a relay it is
@@ -1655,11 +1880,18 @@ class GameActivity : AppCompatActivity(), NativeListener {
             (hasNetwork && (prefs.liveSignIn || prefs.networkBackend == "server"))) {
             rows.add(GameMenu.Entry(getString(R.string.invite_players)) { menu.close(); inviteNetworkPlayer() })
             rows.add(GameMenu.Entry(getString(R.string.join_game)) { menu.close(); pickNetworkPeer() })
+            socialPages?.let { pages ->
+                if (social != null) rows.add(GameMenu.Entry(getString(R.string.social_title)) { pages.open() })
+                else rows.add(GameMenu.Entry(getString(R.string.lobby_code)) { pages.openLobby() })
+            }
         }
         // Modern Warfare 2's stat cheats write that game's stats file
-        // (MpCheatsData's offsets): Call of Duty 4's and Advanced Warfare's
-        // are laid out differently, so their multiplayer is not offered them.
-        if (isMw2Multiplayer && !Title.isCod4 && !Title.isAw && !Title.isWaw && !Title.isBo1) {
+        // (MpCheatsData's offsets); every other title's is laid out
+        // differently, so only Modern Warfare 2's multiplayer is offered
+        // them. (Listing the titles to leave out let Black Ops III and
+        // Black Ops II through: the rows ended in "No stats files under
+        // saves/", C0459.)
+        if (isMultiplayer && Title.isMw2) {
             rows.add(GameMenu.Entry(getString(R.string.max_rank)) { menu.close(); runCheat(R.string.max_rank, Cheats::maxRank) })
             rows.add(GameMenu.Entry(getString(R.string.unlock_all)) { menu.close(); runCheat(R.string.unlock_all, Cheats::unlockEverything) })
             rows.add(GameMenu.Entry(getString(R.string.prestige_up)) { menu.close(); runCheat(R.string.prestige_up, Cheats::prestigeUp) })
@@ -1809,13 +2041,24 @@ class GameActivity : AppCompatActivity(), NativeListener {
         })
 
         rows.add(GameMenu.Choice(getString(R.string.menu_stats), onOff(), if (prefs.showStats) 1 else 0) { setStats(it == 1) })
-        val screenChoices = if (Title.hasPictureShape) listOf(
-            getString(R.string.screen_wide_fit), getString(R.string.screen_wide_fill),
-            getString(R.string.screen_4_3_fit), getString(R.string.screen_4_3_fill),
-        ) else listOf(getString(R.string.screen_wide_fit), getString(R.string.screen_wide_fill))
+        rows.add(
+            GameMenu.Choice(
+                getString(R.string.stats_place),
+                listOf(
+                    getString(R.string.stats_place_top_left), getString(R.string.stats_place_top_center),
+                    getString(R.string.stats_place_top_right), getString(R.string.stats_place_bottom_left),
+                    getString(R.string.stats_place_bottom_center), getString(R.string.stats_place_bottom_right),
+                ),
+                prefs.statsPlace.place,
+            ) { setStatsPlace(it) },
+        )
+        val screenChoices = listOf(getString(R.string.screen_wide_fit), getString(R.string.screen_wide_fill)) +
+            (if (Title.hasPictureShape) listOf(getString(R.string.screen_4_3_fit), getString(R.string.screen_4_3_fill))
+            else emptyList()) +
+            (if (ultrawideScreen != null) listOf(getString(R.string.screen_ultrawide)) else emptyList())
         rows.add(GameMenu.Choice(
             getString(R.string.menu_screen), screenChoices,
-            prefs.screenMode.coerceAtMost(screenChoices.lastIndex), afterRestart = true,
+            PictureShape.shownMode(prefs.screenMode, screenChoices.size), afterRestart = true,
         ) {
             prefs.screenMode = it
             resizeSurface()
@@ -1830,9 +2073,14 @@ class GameActivity : AppCompatActivity(), NativeListener {
             prefs.scene, afterRestart = true,
         ) { advanced { prefs.scene = it } })
         driverRow()?.let { rows.add(it) }
+        val sampleCounts = AntiAliasing.counts(prefs.sampleCounts, prefs.multisampling)
+        val antiAliasingStops = AntiAliasing.offered(sampleCounts, prefs.antiAliasing)
+        val antiAliasingNames = resources.getStringArray(R.array.anti_aliasing_choices).toList()
         rows.add(GameMenu.Choice(
-            getString(R.string.msaa), onOff(), if (prefs.multisampling) 1 else 0, afterRestart = true,
-        ) { prefs.multisampling = it == 1 })
+            getString(R.string.menu_anti_aliasing),
+            antiAliasingStops.map { AntiAliasing.label(it, sampleCounts, antiAliasingNames) },
+            AntiAliasing.place(prefs.antiAliasing, sampleCounts), afterRestart = true,
+        ) { prefs.antiAliasing = antiAliasingStops[it] })
 
         val line = if (preset == GraphicsPresets.LOWEST) getString(R.string.preset_lowest_line)
         else resources.getStringArray(R.array.preset_lines)[preset]
@@ -1998,6 +2246,8 @@ class GameActivity : AppCompatActivity(), NativeListener {
         // Read by the on-screen pad as each touch comes up.
         rows.add(GameMenu.Choice(getString(R.string.tap_to_fire), onOff(), if (prefs.tapToFire) 1 else 0) {
             prefs.tapToFire = it == 1
+            // The row of the double tap says whether it is used (LookSprint.acts).
+            menu.replace(lookPage())
         })
         // Read by the on-screen pad as Fire goes down (AimWhenFiring).
         rows.add(GameMenu.Choice(getString(R.string.aim_when_firing), onOff(), if (prefs.aimWhenFiring) 1 else 0) {
@@ -2017,6 +2267,16 @@ class GameActivity : AppCompatActivity(), NativeListener {
         rows.add(GameMenu.Choice(getString(R.string.auto_sprint), onOff(), if (prefs.autoSprint) 1 else 0) {
             prefs.autoSprint = it == 1
         })
+        // Read by the on-screen pad as a finger comes down on the look area (LookSprint). A tap there cannot
+        // both fire and be the first of the two that sprint: with "Tap the look area to fire" on the row says
+        // that it is not used, and the player's choice is kept for when that is off again.
+        if (prefs.tapToFire) {
+            rows.add(GameMenu.Info(getString(R.string.look_sprint), detail = getString(R.string.look_sprint_unavailable), dimmed = true))
+        } else {
+            rows.add(GameMenu.Choice(getString(R.string.look_sprint), onOff(), if (prefs.lookSprint) 1 else 0) {
+                prefs.lookSprint = it == 1
+            })
+        }
 
         if (gyro.available) {
             rows.add(GameMenu.Choice(
@@ -2039,8 +2299,15 @@ class GameActivity : AppCompatActivity(), NativeListener {
                 prefs.invertGyroHorizontal = it == 1
                 applyLook()
             })
+            // And its own up and down, on top of Invert looking up and down above.
+            rows.add(GameMenu.Choice(getString(R.string.invert_gyro_vertical), onOff(), if (prefs.invertGyroVertical) 1 else 0) {
+                prefs.invertGyroVertical = it == 1
+                applyLook()
+            })
         }
-        val gyroNote = if (gyro.available) "\n\n" + getString(R.string.invert_gyro_hint) else ""
+        val gyroNote = if (gyro.available) {
+            "\n\n" + getString(R.string.invert_gyro_hint) + "\n\n" + getString(R.string.invert_gyro_vertical_hint)
+        } else ""
         return GameMenu.Page(
             getString(R.string.menu_look), rows,
             getString(R.string.menu_look_note) + "\n\n" + getString(R.string.invert_pad_hint) + gyroNote,
@@ -2055,6 +2322,74 @@ class GameActivity : AppCompatActivity(), NativeListener {
     private fun setBotCount(count: Int) {
         prefs.botCount = count
         NativeBridge.nativeRunConsoleCommand("bots $count")
+    }
+
+    // ---- friends and parties ----------------------------------------------------
+
+    /** Makes the friends server's connection; null while it is off, or the game plays without a server. */
+    private var newSocial: (() -> SocialClient)? = null
+
+    /** The connection, while somebody sees the game or it is kept for others. */
+    private var social: SocialClient? = null
+
+    /** What the menu shows of it, and the private lobby's code, which needs no friends server. */
+    private var socialPages: SocialPages? = null
+
+    private val socialTick = object : Runnable {
+        override fun run() {
+            socialPages?.tick()
+            handler.postDelayed(this, SOCIAL_TICK_MS)
+        }
+    }
+
+    private fun startSocial() {
+        if (!hasNetwork || prefs.networkBackend == "none") return
+        socialPages = SocialPages(this, menu, NativeSocialGame, ::askCode) {
+            android.widget.Toast.makeText(this, it, android.widget.Toast.LENGTH_LONG).show()
+        }
+        if (!prefs.social || prefs.networkBackend != "server") return
+        val server = SocialClient.address(prefs.socialAddress) ?: return
+        val app = applicationContext
+        // A game that never answers is asked three times, and then not waited for.
+        var asked = 0
+        val identity = {
+            SocialIdentity.load(SocialKeyProvider.keyFile(app)) { SocialKeyProvider.fromSibling(app, patient = ++asked <= 3) }
+        }
+        newSocial = {
+            SocialClient(server, identity, prefs.playerName, prefs.playerNameChosen, NativeSocialCore, after = lastSocial)
+        }
+        connectSocial(true)
+    }
+
+    /** A game nobody sees and nobody waits for is not online: its friends are not told it is, and the phone can sleep. */
+    private fun connectSocial(wanted: Boolean) {
+        val make = newSocial ?: return
+        if (wanted == (social != null)) return
+        social?.stop()
+        social = if (wanted) make().also { it.start(); lastSocial = it } else null
+    }
+
+    /** The player types a friend's or a lobby's code; the menu stays under the question. */
+    private fun askCode(title: Int, message: Int, typed: (String) -> Unit) {
+        val code = EditText(this).apply {
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            filters = arrayOf(android.text.InputFilter.LengthFilter(20))
+        }
+        val margin = (20 * resources.displayMetrics.density).toInt()
+        val frame = FrameLayout(this).apply {
+            setPadding(margin, margin / 4, margin, 0)
+            addView(code)
+        }
+        PadScreens.dialog(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setView(frame)
+            .setPositiveButton(android.R.string.ok) { _, _ -> code.text.toString().trim().let { if (it.isNotEmpty()) typed(it) } }
+            .setNegativeButton(R.string.cancel, null)
+            .setOnDismissListener { goFullscreen() }
+            .show()
     }
 
     // The title lobby's "Invite friends" for the network: the players this
@@ -2095,7 +2430,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
             emptyList()
         }
         if (peers.isEmpty()) {
-            AlertDialog.Builder(this)
+            PadScreens.dialog(this)
                 .setMessage(nobody)
                 .setPositiveButton(R.string.close, null)
                 .setOnDismissListener { goFullscreen() }
@@ -2108,7 +2443,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
             if (peers.count { it.second == name } < 2) name
             else getString(R.string.peer_of_many, name, "%04X".format(id and 0xFFFF))
         }
-        AlertDialog.Builder(this)
+        PadScreens.dialog(this)
             .setTitle(title)
             .setItems(labels.toTypedArray()) { dialog, which ->
                 dialog.dismiss()
@@ -2138,7 +2473,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
                 getString(R.string.cheats_failed, e.message ?: "")
             }
             handler.post {
-                AlertDialog.Builder(this)
+                PadScreens.dialog(this)
                     .setTitle(label)
                     .setMessage(text)
                     .setPositiveButton(R.string.close, null)
@@ -2162,6 +2497,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
         val shown = prefs.menuButton.shown
         menuButton.visibility = if (shown && !overlay.editing) View.VISIBLE else View.GONE
         overlay.menuChordEnabled = !shown
+        applyStatsPlace()
     }
 
     /** The first time it is hidden the player is told, once, how to open the menu (MenuButtonSetting.hide). */
@@ -2169,13 +2505,59 @@ class GameActivity : AppCompatActivity(), NativeListener {
         if (shown) prefs.menuButton.show()
         else if (prefs.menuButton.hide()) {
             // A dialog, not a toast: a toast cuts a text this long to two lines.
-            AlertDialog.Builder(this)
+            PadScreens.dialog(this)
                 .setMessage(R.string.menu_hidden_notice)
                 .setPositiveButton(R.string.close, null)
                 .setOnDismissListener { goFullscreen() }
                 .show()
         }
         applyMenuButton()
+    }
+
+    /** The swap the last key was given with (SwapInUse). */
+    private val swapInUse = SwapInUse()
+
+    /** A and B, X and Y of the controllers changed over, or as they are sent (PadButtonSwap). */
+    private fun setSwapFaceButtons(on: Boolean) {
+        prefs.swapFaceButtons = on
+        if (swapInUse.changedTo(on)) faceButtonsChangedOver()
+    }
+
+    /**
+     * The swap is not what the last key was given with: no button stays held under its old name (a stick or a
+     * trigger held through it is the same under both and stays), and the log names each button again.
+     */
+    private fun faceButtonsChangedOver() {
+        pads.releaseButtons()
+        faceButtonsLogged = 0
+        logFaceButtonSwap()
+    }
+
+    private fun logFaceButtonSwap() =
+        padLog("input: controllers' A/B and X/Y ${if (prefs.swapFaceButtons) "swapped" else "as sent"}")
+
+    private fun padLog(line: String) {
+        android.util.Log.i("MW2", line)
+        NativeBridge.nativeLog(false, line)
+    }
+
+    /** The letters the log has named since the swap was last set: one line for each (logFaceButton). */
+    private var faceButtonsLogged = 0
+
+    /**
+     * Says in the log, the first time each of A, B, X and Y goes down, which button the controller sent and
+     * which the game was given: what a report of buttons the wrong way round is read against.
+     */
+    private fun logFaceButton(sent: KeyEvent, given: KeyEvent) {
+        if (sent.action != KeyEvent.ACTION_DOWN) return
+        val letter = PadButtonSwap.letter(sent.keyCode) ?: return
+        val bit = PadButtons.bitFor(sent.keyCode)
+        if (faceButtonsLogged and bit != 0) return
+        faceButtonsLogged = faceButtonsLogged or bit
+        padLog(
+            "pad: the button sent as $letter (scan code ${sent.scanCode}) is the game's ${PadButtonSwap.letter(given.keyCode)}" +
+                if (given.keyCode != sent.keyCode) ": A/B and X/Y are swapped" else "",
+        )
     }
 
     private fun setGamepad(on: Boolean) {
@@ -2188,8 +2570,13 @@ class GameActivity : AppCompatActivity(), NativeListener {
         hudContainer.visibility = if (on) View.VISIBLE else View.GONE
     }
 
+    private fun setStatsPlace(place: Int) {
+        prefs.statsPlace.place = place
+        applyStatsPlace()
+    }
+
     private fun confirmQuit() {
-        AlertDialog.Builder(this)
+        PadScreens.dialog(this)
             .setTitle(R.string.quit)
             .setMessage(R.string.quit_explained)
             .setNegativeButton(R.string.cancel, null)
@@ -2228,7 +2615,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
                 // A library without the call: the trail has the line.
             }
         }
-        val dialog = AlertDialog.Builder(this)
+        val dialog = PadScreens.dialog(this)
             .setTitle(R.string.cannot_start)
             .setMessage(message)
             .setCancelable(false)
@@ -2340,7 +2727,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
                 overlay.layout.save(this@GameActivity)
             }
             view.findViewById<Button>(R.id.edit_reset_all).setOnClickListener {
-                AlertDialog.Builder(this@GameActivity)
+                PadScreens.dialog(this@GameActivity)
                     .setTitle(R.string.reset_all)
                     .setMessage(R.string.reset_all_explained)
                     .setNegativeButton(R.string.cancel, null)
@@ -2438,14 +2825,23 @@ class GameActivity : AppCompatActivity(), NativeListener {
         // The menu, the dialogs and the editor come first; a pad should not
         // fire a gun through a menu.
         if (started && !overlay.editing) {
+            // A and B, X and Y changed over if the player swapped them: once, here, for the help, the menu and
+            // the game alike (PadButtonSwap). What none of them takes goes on as it came (PadActivity).
+            val swap = prefs.swapFaceButtons
+            // Changed in Settings while the game waited behind it: it counts from this key, every button let go first.
+            if (swapInUse.changedTo(swap)) faceButtonsChangedOver()
+            val key = PadScreens.swapped(event, swap)
             // The help of a first run is closed by the pad, and passes nothing on.
-            if (help.isOpen && help.onKey(event)) return true
-            if (menu.isOpen) return menu.onKey(event) || super.dispatchKeyEvent(event)
-            if (opensMenu(event)) {
+            if (help.isOpen && help.onKey(key)) return true
+            if (menu.isOpen) return menu.onKey(key) || super.dispatchKeyEvent(event)
+            if (opensMenu(key)) {
                 showMenu()
                 return true
             }
-            if (pads.onKey(event)) return true
+            if (pads.onKey(key)) {
+                logFaceButton(event, key)
+                return true
+            }
         }
         return super.dispatchKeyEvent(event)
     }
@@ -2455,7 +2851,17 @@ class GameActivity : AppCompatActivity(), NativeListener {
             if (menu.isOpen) return menu.onMotion(event) || super.onGenericMotionEvent(event)
             if (pads.onMotion(event)) return true
         }
+        // A stick or a hat the game did not take must not become Android's D-pad keys in the game (UntakenMotion).
+        if (untakenMotionDropped(event)) return true
         return super.onGenericMotionEvent(event)
+    }
+
+    private fun untakenMotionDropped(event: MotionEvent): Boolean {
+        // The screens are there once the game has started, not before.
+        if (!started) return false
+        return UntakenMotion.dropped(
+            started = true, editing = overlay.editing, menuOpen = menu.isOpen, helpOpen = help.isOpen, source = event.source,
+        )
     }
 
     // ---- lifecycle ---------------------------------------------------------------------
@@ -2533,6 +2939,8 @@ class GameActivity : AppCompatActivity(), NativeListener {
         // onCreate posted it too, before the first onResume: one chain.
         handler.removeCallbacks(statsTick)
         handler.post(statsTick)
+        handler.removeCallbacks(socialTick)
+        if (socialPages != null) handler.post(socialTick)
     }
 
     /** Nobody sees the game: nothing is presented, and the pad lets go. */
@@ -2547,6 +2955,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
         handler.removeCallbacks(rumbleTick)
         try { vibrator?.cancel() } catch (_: Throwable) {}
         handler.removeCallbacks(statsTick)
+        handler.removeCallbacks(socialTick)
     }
 
     /**
@@ -2563,6 +2972,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
         val plan = AwayNotice.plan(shown, awayState[0], awayState[1], awayState[2])
         AwayKeep.apply(this, plan)
         if (plan.recheckMs > 0) handler.postDelayed(awayTick, plan.recheckMs)
+        connectSocial(shown || awayState[0] == AwayNotice.KEPT)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -2600,6 +3010,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
         AwayKeep.release()
         pads.stopListening()
         NativeBridge.listener = null
+        connectSocial(false)
         if (started && !isChangingConfigurations) {
             // The activity is going for good: the run goes with it.
             GameService.stop(this)
@@ -2751,6 +3162,12 @@ class GameActivity : AppCompatActivity(), NativeListener {
         private const val NO_FRAME_MS = 30_000L
         private const val NO_FRAME_PREWARM_MS = 600_000L
 
+        /** How often the menu's friends page and the news are looked at. */
+        private const val SOCIAL_TICK_MS = 1_000L
+
+        /** The run's last connection to the friends server, which the next one waits for; it may be an earlier activity's. */
+        private var lastSocial: SocialClient? = null
+
         /**
          * Started by the launcher once the files are in place; `then` runs
          * once the run has been started. The multiplayer's first start asks
@@ -2783,7 +3200,7 @@ class GameActivity : AppCompatActivity(), NativeListener {
                 setPadding(margin, margin / 4, margin, 0)
                 addView(name)
             }
-            AlertDialog.Builder(activity)
+            PadScreens.dialog(activity)
                 .setTitle(R.string.player_name)
                 .setMessage(R.string.player_name_ask)
                 .setView(frame)

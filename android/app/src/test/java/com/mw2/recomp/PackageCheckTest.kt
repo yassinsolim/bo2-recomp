@@ -182,8 +182,29 @@ class PackageCheckTest {
             }
         }
         assertTrue(blocks.whole)
+        // The same read as a file that is already in the dlc folder gets (Dlc.verify).
+        assertEquals(true, PackageCheck.readBlocks({ file.inputStream() }, real.blocks)?.whole)
         // Another game's app refuses it by the title in its header.
         assertEquals(PackageCheck.Problem.OTHER_GAME, PackageCheck.header(head, file.length(), game, true).problem)
+    }
+
+    /**
+     * The owner's own Black Ops II map packs, read in place and never copied into the repository: set MW2_TEST_BO2_PACKS
+     * to a folder of them to run this (skipped otherwise). Each is taken, by its header and by every block of it.
+     */
+    @Test
+    fun realBlackOpsTwoPacksAreTaken() {
+        val path = System.getenv("MW2_TEST_BO2_PACKS")
+        val files = path?.let { File(it).listFiles() }.orEmpty().filter { it.isFile }.sortedBy { it.name }
+        Assume.assumeTrue("MW2_TEST_BO2_PACKS is not set to a folder of packs", files.isNotEmpty())
+        for (file in files) {
+            val real = PackageCheck.header({ file.inputStream() }, file.length(), 0x415608C3, true)
+            assertNull("${file.name}: ${real.detail}", real.problem)
+            assertEquals(file.name, file.length(), real.bytes)
+            val blocks = PackageCheck.readBlocks({ file.inputStream() }, real.blocks)
+            assertTrue("${file.name}: ${blocks?.detail}", blocks?.whole == true)
+            println("taken: ${real.name}, ${file.length()} bytes, ${real.blocks} blocks")
+        }
     }
 
     @Test
@@ -236,6 +257,82 @@ class PackageCheckTest {
         assertEquals(PackageCheck.Problem.DAMAGED, header(edited).problem)
     }
 
+    private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(java.util.Locale.US, it) }
+
+    @Test
+    fun aLicenceTableIsNoPartOfWhatTheHeadersHashCovers() {
+        // Tools and consoles write the table at 0x22C (who may use the pack): the hash begins at the content type, 0x344.
+        for (magic in listOf("LIVE", "PIRS")) {
+            val data = pack(3)
+            magic.toByteArray().copyInto(data)
+            for (at in 0x22C until 0x32C) data[at] = 0x5A
+            assertNull(header(data).problem)
+            assertEquals("", header(data).detail)
+            // The first byte the hash covers and the last.
+            for (at in listOf(0x344, PackageCheck.HEADER - 1)) {
+                val changed = data.copyOf()
+                changed[at] = (changed[at] + 1).toByte()
+                assertEquals(PackageCheck.Problem.DAMAGED, header(changed).problem)
+            }
+        }
+    }
+
+    @Test
+    fun aRefusedHeaderSaysWhichCheckFailedAndItsValues() {
+        val good = pack(3)
+        val data = good.copyOf()
+        data[0x420] = (data[0x420] + 1).toByte()
+        val stored = hex(data.copyOfRange(0x32C, 0x32C + 20))
+        val computed = hex(sha1(data, 0x344, PackageCheck.HEADER - 0x344))
+        assertEquals(
+            "check failed: header hash (LIVE, header size 0xAD0E, header SHA-1 stored $stored computed $computed, title 41560914, " +
+                "type 00000002, version 00000000, 3 blocks, ${good.size} bytes by its header; the file is ${good.size} bytes long)",
+            header(data).detail,
+        )
+        val stale = good.copyOf().also { it[0x32C] = (it[0x32C] + 1).toByte() }
+        assertEquals(PackageCheck.Problem.DAMAGED, header(stale).problem)
+        val console = good.copyOf().also { "CON ".toByteArray().copyInto(it) }
+        assertEquals("check failed: magic (it begins with 434f4e20, not LIVE or PIRS; the file is ${good.size} bytes long)", header(console).detail)
+        val layout = good.copyOf().also { put(it, 0x340, 0x971A) }
+        assertTrue(header(layout).detail, header(layout).detail.startsWith("check failed: header size (LIVE, header size 0x971A,"))
+        assertTrue(header(good, title = 1).detail.startsWith("check failed: title ("))
+        assertTrue(header(pack(3, type = 1)).detail.startsWith("check failed: content type ("))
+        assertTrue(header(good, size = good.size - 1L).detail.startsWith("check failed: length ("))
+        assertEquals(
+            "check failed: length (LIVE, but it ends after 16384 bytes, inside its header of 45056; the file is 16384 bytes long)",
+            header(good.copyOf(0x4000)).detail,
+        )
+        assertEquals("", header(good).detail)
+    }
+
+    @Test
+    fun aFileThatCannotBeReadSaysTheErrorAndNoPath() {
+        val refused = PackageCheck.header(
+            { throw java.io.FileNotFoundException("/storage/emulated/0/Someone/pack: open failed: EACCES (Permission denied)") }, 10, game, true,
+        )
+        assertEquals("check failed: reading the file (FileNotFoundException EACCES after 0 bytes)", refused.detail)
+        assertEquals("check failed: opening the file (nothing was given to read)", PackageCheck.header({ null }, 10, game, true).detail)
+        assertEquals("SecurityException", PackageCheck.failure(SecurityException("no access to content://someone/pack")))
+    }
+
+    @Test
+    fun aRefusedBlockSaysWhichItIs() {
+        val good = pack(400)
+        fun read(data: ByteArray) = PackageCheck.readBlocks({ data.inputStream() }, 400)!!
+        assertEquals("", read(good).detail)
+        val at = PackageCheck.offset(250).toInt()
+        val changed = good.copyOf().also { it[at + 17] = (it[at + 17] + 1).toByte() }
+        assertEquals(
+            "check failed: block hash (1 of 400 blocks are not what their hash says; the first is block 250 at 0x${"%X".format(java.util.Locale.US, at)}, " +
+                "SHA-1 stored ${hex(sha1(good, at, block))} computed ${hex(sha1(changed, at, block))})",
+            read(changed).detail,
+        )
+        val empty = good.copyOf().also { it.fill(0, at, at + block) }
+        assertTrue(read(empty).detail, read(empty).detail.endsWith(", all zeros)"))
+        val cut = good.copyOf(at)
+        assertEquals("check failed: length (it ends after 250 of 400 blocks, $at of ${good.size} bytes)", read(cut).detail)
+    }
+
     @Test
     fun aDamagedBlockIsToldByItsHash() {
         for (number in listOf(0, 169, 170, 399)) {
@@ -261,5 +358,132 @@ class PackageCheckTest {
         assertNull(header(data, size = 0).problem)
         assertFalse(blocksWhole(data.copyOf(data.size - block)))
         assertFalse(blocksWhole(data.copyOf(PackageCheck.offset(200).toInt())))
+    }
+
+    /** What Add DLC sees of a file already in the dlc folder of the length [size]: its header by what the file gives. */
+    private fun there(data: ByteArray, size: Long = data.size.toLong()) = PackageCheck.header({ data.inputStream() }, size, game, true)
+
+    @Test
+    fun aFileOfTheRightLengthThatIsNoPackageIsCopiedAgain() {
+        // B18: a file in the dlc folder with the pack's name and length, and wrong first bytes (a copy that broke, or one put there by hand).
+        val good = pack(3)
+        val bad = good.copyOf()
+        for (i in 0 until 4) bad[i] = 0
+        val wrong = there(bad)
+        assertEquals(PackageCheck.Problem.NOT_A_PACKAGE, wrong.problem)
+        assertFalse(PackageCheck.kept(good.size.toLong(), bad.size.toLong()) { wrong })
+    }
+
+    @Test
+    fun aFileOfTheRightLengthWithAWrongHeaderHashIsCopiedAgain() {
+        val good = pack(3)
+        val bad = good.copyOf()
+        bad[0x345] = (bad[0x345] + 1).toByte()
+        assertEquals(PackageCheck.Problem.DAMAGED, there(bad).problem)
+        assertFalse(PackageCheck.kept(good.size.toLong(), bad.size.toLong()) { there(bad) })
+    }
+
+    @Test
+    fun aFileOfTheRightLengthThatIsAWholePackageIsKept() {
+        val good = pack(3)
+        assertTrue(PackageCheck.kept(good.size.toLong(), good.size.toLong()) { there(good) })
+    }
+
+    @Test
+    fun aFileOfAnotherLengthIsCopiedAgainWithoutReadingIt() {
+        val good = pack(3)
+        var read = false
+        assertFalse(PackageCheck.kept(good.size.toLong(), good.size - 1L) { read = true; there(good) })
+        assertFalse(read)
+        // A copy that stopped short is told by its length too.
+        assertFalse(PackageCheck.kept(good.size.toLong(), 0) { there(good) })
+    }
+
+    @Test
+    fun aFileThatCannotBeReadIsNotToldAsNoPackage() {
+        val good = pack(3)
+        // Opening fails (permission, a document that is gone).
+        val refused = PackageCheck.header({ throw java.io.FileNotFoundException("open failed: EACCES") }, good.size.toLong(), game, true)
+        assertEquals(PackageCheck.Problem.UNREADABLE, refused.problem)
+        // Reading fails part-way.
+        val broken = object : java.io.InputStream() {
+            override fun read(): Int = throw java.io.IOException("I/O error")
+            override fun read(b: ByteArray, off: Int, len: Int): Int = throw java.io.IOException("I/O error")
+        }
+        val interrupted = PackageCheck.header({ broken }, good.size.toLong(), game, true)
+        assertEquals(PackageCheck.Problem.UNREADABLE, interrupted.problem)
+        // A document provider that gives no stream, or a refusal it raises as a security exception.
+        assertEquals(PackageCheck.Problem.UNREADABLE, PackageCheck.header({ null }, good.size.toLong(), game, true).problem)
+        assertEquals(PackageCheck.Problem.UNREADABLE, PackageCheck.header({ throw SecurityException("no grant") }, good.size.toLong(), game, true).problem)
+        // Nor is it a copy to keep.
+        assertFalse(PackageCheck.kept(good.size.toLong(), good.size.toLong()) { refused })
+        // A readable file with nothing in it still is no package.
+        assertEquals(PackageCheck.Problem.NOT_A_PACKAGE, there(ByteArray(0), 0).problem)
+        // And a whole one read through the stream is whole.
+        assertNull(there(good).problem)
+    }
+
+    @Test
+    fun aBlockThatBrokeInAFileWithAGoodHeaderIsFoundByReadingItToItsEnd() {
+        // Two hash tables' worth of blocks, so a damaged table and a damaged data block both lie in the file.
+        val good = pack(400)
+        val blocks = header(good).blocks
+        assertEquals(true, PackageCheck.readBlocks({ java.io.ByteArrayInputStream(good) }, blocks)?.whole)
+
+        val dataBlock = good.copyOf()
+        val inData = PackageCheck.offset(250).toInt() + 17
+        dataBlock[inData] = (dataBlock[inData] + 1).toByte()
+        // The header does not see it: it is the same length with a header that says it is whole.
+        assertNull(header(dataBlock).problem)
+        assertEquals(false, PackageCheck.readBlocks({ java.io.ByteArrayInputStream(dataBlock) }, blocks)?.whole)
+
+        val hashTable = good.copyOf()
+        val inTable = PackageCheck.offset(170).toInt() - block + 3
+        hashTable[inTable] = (hashTable[inTable] + 1).toByte()
+        assertNull(header(hashTable).problem)
+        assertEquals(false, PackageCheck.readBlocks({ java.io.ByteArrayInputStream(hashTable) }, blocks)?.whole)
+
+        // A copy that stopped part-way is not whole either.
+        assertEquals(false, PackageCheck.readBlocks({ java.io.ByteArrayInputStream(good.copyOf(good.size / 2)) }, blocks)?.whole)
+    }
+
+    @Test
+    fun aFileThatCannotBeReadToItsEndHasNoVerdict() {
+        val good = pack(30)
+        val blocks = header(good).blocks
+        val told = ArrayList<String>()
+        assertNull(PackageCheck.readBlocks({ null }, blocks, failed = { told.add(it) }))
+        val broken = object : java.io.InputStream() {
+            override fun read(): Int = throw java.io.IOException("the card went away")
+            override fun read(b: ByteArray, off: Int, len: Int): Int = throw java.io.IOException("the card went away")
+        }
+        assertNull(PackageCheck.readBlocks({ broken }, blocks, failed = { told.add(it) }))
+        assertEquals(listOf("nothing was given to read", "IOException after 0 bytes"), told)
+        // Stopped by the caller between megabytes.
+        assertNull(PackageCheck.readBlocks({ java.io.ByteArrayInputStream(good) }, blocks, cancelled = { true }, failed = { told.add(it) }))
+        assertEquals(2, told.size)
+        // The bytes read so far are told as they go.
+        var bytes = 0L
+        assertEquals(true, PackageCheck.readBlocks({ java.io.ByteArrayInputStream(good) }, blocks, progress = { bytes = it })?.whole)
+        assertEquals(good.size.toLong(), bytes)
+    }
+
+    @Test
+    fun aCopyWithABrokenBlockIsNotKeptAndOneWithoutIsRead() {
+        val good = pack(30)
+        val size = good.size.toLong()
+        // Same length, whole header, every block whole: kept.
+        assertTrue(PackageCheck.kept(size, size, whole = { true }) { header(good) })
+        // Same length, whole header, a block that broke: copied again.
+        assertFalse(PackageCheck.kept(size, size, whole = { false }) { header(good) })
+        // The blocks are read only for a file whose length and header say it may be kept.
+        var read = 0
+        assertFalse(PackageCheck.kept(size, size - 1, whole = { read++; true }) { header(good) })
+        assertFalse(PackageCheck.kept(size, size, whole = { read++; true }) { header(good, title = 0x41560915) })
+        assertEquals(0, read)
+        assertTrue(PackageCheck.kept(size, size, whole = { read++; true }) { header(good) })
+        assertEquals(1, read)
+        // As before without a verdict asked for.
+        assertTrue(PackageCheck.kept(size, size) { header(good) })
     }
 }

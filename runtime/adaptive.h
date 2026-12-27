@@ -40,6 +40,16 @@ namespace adaptive
         // smallest at the window's end. Both true where it is never drawn
         // smaller: nothing is left to give there and nothing to get back.
         bool sceneWhole = true, sceneAtFloor = true;
+        // The window's play intervals (what a frame took after the one
+        // before it), of them those that took two blanks of the display
+        // (from one and a half to two and a half) and three or more, and the
+        // display's rate in hertz; 0 where the display does not say, which
+        // leaves even pacing off.
+        uint32_t intervals = 0, twoBlanks = 0, threePlus = 0;
+        double refreshHz = 0;
+        // The pipelines the shadows would draw the scene with are built
+        // (ShadowsReady): true where nobody builds them ahead.
+        bool shadowsReady = true;
     };
 
     // What a window's frames waited for: nothing (they came at the rate the
@@ -73,6 +83,11 @@ namespace adaptive
         // After Start, for a run that had them: they stay until a window
         // says otherwise.
         void KeepShadows() { m_shadowsOn = m_shadows; }
+        // Even pacing on or off (the switch; it outlives Start).
+        void EvenPacing(bool on) { m_even = on; }
+        // The play was left: a window with too little of it (a menu, a
+        // loading screen, a pause). The seconds of play in a row start again.
+        void LeftPlay() { m_evenPlay = m_evenCalm = 0; m_evenCount = 0; }
 
         uint32_t Target() const { return m_steps.empty() ? 0 : m_steps[m_step]; }
         // The rate the display is asked for a mode of: the target's, which
@@ -103,6 +118,9 @@ namespace adaptive
         uint32_t Fastest() const { return m_fastest; }
         // Whether the sun casts shadows, where that is the runtime's choice.
         bool Shadows() const { return m_shadowsOn; }
+        // Whether they may come on before long: a while of the calm they
+        // need is behind the run.
+        bool ShadowsNear() const { return m_shadowsCalm >= kShadowsNear; }
         bool RateFollows() const { return m_rate; }
         // Why the last change was made, for the log.
         const std::string& Why() const { return m_why; }
@@ -146,6 +164,14 @@ namespace adaptive
         // the seconds before a change that did not hold is tried again,
         // doubled each time up to the most.
         static constexpr double kShadowsCalm = 30, kUpCalm = 30, kRetry = 60, kMostRetry = 960;
+        // From this many of those seconds on, the pipelines the shadows need
+        // are built (ShadowsNear), and the shadows wait up to this much
+        // longer than the calm for them: every lit surface changes its
+        // programs in the frame they come on, and one whose pipeline is not
+        // there is left out of the picture until it is. No longer than that,
+        // or a level that shows something new all the time would never have
+        // them.
+        static constexpr double kShadowsNear = 6, kShadowsBuilding = 60;
         // The shares of a frame's period the chip and the renderer's thread
         // may take for the shadows to be tried (they cost a fifth to a third
         // of both), and of the faster rate's period for that rate.
@@ -157,8 +183,34 @@ namespace adaptive
         // stops the mixer for a second or two, not for six.
         static constexpr double kChoppy = 2, kChoppySeconds = 6;
 
+        // Even pacing, which is off unless MW2_EVEN_PACING is set. On a
+        // display with one mode a device that sustains 45 frames a second
+        // under a hold of 60 shows every third frame for two blanks and the
+        // two before it for one (a 1-1-2 beat, 923 "stutters" a minute on
+        // the K56's Mali-G57), and a hold of half the rate shows every frame
+        // for two (8 a minute); the rule above never gives 60 up for 30
+        // there, since 30 x kGivenUp is under 45. Under Auto, with the run
+        // held at the display's rate, the rate goes down to half of it once
+        // more than kEvenTwo of the frames in the last kEvenWindow seconds
+        // took two blanks and fewer than kEvenThree took three or more, with
+        // the scene already at its smallest, and goes back up once the
+        // frame's own work (the chip's time or the renderer thread's,
+        // whichever is more, not the presented interval, which the hold
+        // itself sets) has been under kEvenUpShare of the faster rate's
+        // period for kEvenUpCalm seconds. Never in the first kEvenFrom
+        // seconds of play after a level, a menu or a pause, and never
+        // twice within kEvenEvery seconds; a step down within kEvenSoon
+        // seconds of a step up doubles the room asked for next, to
+        // kEvenMostBackoff times.
+        static constexpr double kEvenWindow = 10, kEvenTwo = 0.25, kEvenThree = 0.05;
+        static constexpr double kEvenFrom = 30, kEvenEvery = 60, kEvenSoon = 300;
+        static constexpr double kEvenUpShare = 0.85, kEvenUpCalm = 20, kEvenMostBackoff = 16;
+        // Fewer intervals than this in the window say nothing of its pace.
+        static constexpr double kEvenIntervals = 100;
+
     private:
         bool HasRoom(const Measured& window, double periodMs, double gpuShare, double rendererShare) const;
+        bool EvenStep(const Measured& window);
         void StepTo(size_t step, std::string why);
 
         std::vector<uint32_t> m_steps;
@@ -180,6 +232,23 @@ namespace adaptive
         // Seconds since the shadows came on and since the rate went up: a
         // miss within kRetry of either is that change not holding.
         double m_sinceShadows = kMostRetry, m_sinceUp = kMostRetry;
+        // Even pacing (MW2_EVEN_PACING, EvenStep). Whether it is on,
+        // which outlives Start as the switch does; the seconds of play in a
+        // row (a menu, a loading screen or a pause ends them); the seconds
+        // since the rule last changed the rate, and since it last put it
+        // back; the seconds in a row the frame's work has had room for the
+        // faster rate; the step it came down from while it holds the rate
+        // down; and how many times longer that room is asked for, doubled
+        // each time the rate came down again soon after it went back up.
+        bool m_even = false, m_evenHeld = false;
+        double m_evenPlay = 0, m_evenSince = kMostRetry, m_evenSinceUp = kMostRetry, m_evenCalm = 0;
+        size_t m_evenFrom = 0;
+        double m_evenBackoff = 1;
+        // The last ten seconds of windows, oldest first: what even pacing counts.
+        struct EvenSlice { double seconds = 0, intervals = 0, twoBlanks = 0, threePlus = 0; };
+        static constexpr size_t kEvenSlices = 8;
+        EvenSlice m_evenSlices[kEvenSlices];
+        size_t m_evenFirst = 0, m_evenCount = 0;
         std::string m_why;
     };
 
@@ -237,6 +306,12 @@ namespace adaptive
     // The scene's stepper is about to draw it smaller; true when the shadows
     // went instead, and the scene waits for what that gives.
     bool GiveUpShadows();
+    // The shadows are likely to come on soon: the renderer builds what they
+    // draw with now. Any thread.
+    bool ShadowsNear();
+    // Whether all of it is built: the shadows wait for it, within reason
+    // (Governor::kShadowsBuilding). Any thread.
+    void ShadowsReady(bool ready);
     // The player gave the limit a value in the game's menu (0: the runtime's
     // again), or chose the shadows (`follow` false) or left them to the
     // runtime again.

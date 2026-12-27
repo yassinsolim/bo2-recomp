@@ -10,6 +10,7 @@ void vk::renderer::CheckCompiledShaders(const std::string&) {}
 bool vk::renderer::CompiledShaders(std::string&, std::string&) { return true; }
 void vk::renderer::Shutdown() {}
 bool vk::renderer::Ready() { return false; }
+uint32_t vk::renderer::SampleCounts() { return 0; }
 void vk::renderer::Draw(const gpu::RegisterFile&, const DrawCall&) {}
 void vk::renderer::Foresee(const gpu::RegisterFile&, const DrawCall&) {}
 void vk::renderer::Resolve(const gpu::RegisterFile&) {}
@@ -36,6 +37,7 @@ void vk::renderer::StoodForPipelines(uint64_t& microseconds, uint64_t& times) { 
 #include "shader_build.h"
 #include "bind_state.h"
 #include "miss_budget.h"
+#include "msaa_choice.h"
 #include "shader_marker.h"
 #include "display_table.h"
 #include "gpu_time.h"
@@ -47,6 +49,7 @@ void vk::renderer::StoodForPipelines(uint64_t& microseconds, uint64_t& times) { 
 #include "../../crash.h"
 #include "../../env.h"
 #include "../../log.h"
+#include "../../occlusion_reset.h"
 #include "../../report.h"
 #include "../../render_size.h"
 #include "../../title.h"
@@ -246,13 +249,13 @@ bool vk::renderer::Initialise()
     if (g.depthFormat != VK_FORMAT_D24_UNORM_S8_UINT) vk::pipeline::NoteFallback("depth is D32S8 (no D24S8)");
 
     // The console's 2x and 4x surfaces are drawn with that many samples unless
-    // MW2_NO_MSAA=1. A count is usable when colour, depth and stencil can all
+    // MW2_NO_MSAA=1 and no MW2_MSAA=<n> of two or more (msaa_choice.h). A count is usable when colour, depth and stencil can all
     // be drawn at it; and a multisampled depth target can only be read back
     // through a render pass resolve, which Vulkan 1.2 has core (or
     // VK_KHR_depth_stencil_resolve before that) and has to take the first
     // sample -- the only mode every such device is required to offer.
     {
-        const bool off = env::Flag("MW2_NO_MSAA");
+        const bool off = msaa::OffFromEnv();
         g.sampleCounts = properties.limits.framebufferColorSampleCounts &
                          properties.limits.framebufferDepthSampleCounts &
                          properties.limits.framebufferStencilSampleCounts;
@@ -267,6 +270,8 @@ bool vk::renderer::Initialise()
             (modern || vk::pipeline::DeviceHasExtension(g.physical, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME)) &&
             (resolve.supportedDepthResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT);
         g.msaa = !off && depthResolve && (g.sampleCounts & ~VkSampleCountFlags(VK_SAMPLE_COUNT_1_BIT));
+        g.drawableCounts.store(depthResolve ? uint32_t(g.sampleCounts) : uint32_t(VK_SAMPLE_COUNT_1_BIT),
+                               std::memory_order_relaxed);
         g.stencilUnresolved = depthResolve && (resolve.independentResolveNone || resolve.independentResolve);
         {
             constexpr uint32_t kArm = 0x13B5;
@@ -538,6 +543,32 @@ bool vk::renderer::Initialise()
     queries.queryCount = kGuestQueryRing;
     if (vkCreateQueryPool(g.device, &queries, nullptr, &g.guestQueries) != VK_SUCCESS)
         g.guestQueries = VK_NULL_HANDLE;
+    g.hostResetQueries = nullptr;
+    if (g.guestQueries)
+    {
+        // The device was made with VK_EXT_host_query_reset only where it is
+        // wanted: on a Mali, where the instances it saves were measured, and
+        // elsewhere where MW2_HOST_QUERY_RESET=1 asks (pipeline.cpp).
+        const bool asked = env::Text("MW2_HOST_QUERY_RESET") != nullptr;
+        if (vk::pipeline::HostQueryReset())
+        {
+            g.hostResetQueries = PFN_vkResetQueryPool(vkGetDeviceProcAddr(g.device, "vkResetQueryPoolEXT"));
+            if (!g.hostResetQueries)
+                LOGW("renderer: the device has VK_EXT_host_query_reset but gave no vkResetQueryPoolEXT");
+            else
+                LOGI("renderer: the title's occlusion queries are reset from the host (VK_EXT_host_query_reset%s)",
+                     asked ? ", MW2_HOST_QUERY_RESET" : ", a Mali");
+        }
+        else
+        {
+            VkPhysicalDeviceProperties device{};
+            vkGetPhysicalDeviceProperties(g.physical, &device);
+            const bool wanted = occlusion_reset::Wanted(asked, env::Flag("MW2_HOST_QUERY_RESET"), device.vendorID);
+            LOGI("renderer: the title's occlusion queries are reset in the command buffer (%s)",
+                 wanted ? "the device has no VK_EXT_host_query_reset"
+                        : asked ? "MW2_HOST_QUERY_RESET=0" : "not a Mali");
+        }
+    }
     // The chip's time is what the scene's size follows, and what the frame
     // rate and the sun's shadows do where the run follows the device.
     const bool scene = StartScene();
@@ -698,7 +729,8 @@ bool vk::renderer::Initialise()
     const bool uniformConstants = vk::pipeline::UniformPixelConstants();
     const bool texelViews = vk::pipeline::VertexTexels() || vk::pipeline::PixelTexels();
     VkDescriptorPoolSize sizes[3] = { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * kFrameSlots },
-                                      { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kFrameSlots },
+                                      { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+                                        (vk::pipeline::PixelRecordBlock() ? 2 : 1) * kFrameSlots },
                                       { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 2 * kFrameSlots } };
     uint32_t kinds = uniformConstants ? 2 : 1;
     if (texelViews) sizes[kinds++] = sizes[2];
@@ -738,8 +770,12 @@ bool vk::renderer::Initialise()
         // A slot's share ends 4 KB short of its memory, so the range is in
         // bounds wherever the constants are.
         VkDescriptorBufferInfo pixelConstants{ g.arena, slot.arenaBase, bindings::kFloatConstants * 16 };
-        VkWriteDescriptorSet writes[5]{};
-        for (uint32_t i = 0; i < 3; i++)
+        // A pixel shader's record, where it reads its texels as a uniform
+        // block: as far as the pixel shader's texels go, at the draw's
+        // record (bindings::kPixelRecord).
+        VkDescriptorBufferInfo pixelRecord{ g.arena, slot.arenaBase, bindings::kRecordTexelVertexTextures * 4 };
+        VkWriteDescriptorSet writes[6]{};
+        for (uint32_t i = 0; i < 4; i++)
         {
             writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[i].dstSet = slot.memorySet;
@@ -755,6 +791,13 @@ bool vk::renderer::Initialise()
         writes[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
         writes[2].pBufferInfo = &pixelConstants;
         uint32_t written = uniformConstants ? 3 : 2;
+        if (vk::pipeline::PixelRecordBlock())
+        {
+            writes[written] = writes[2];
+            writes[written].dstBinding = bindings::kPixelRecord;
+            writes[written].pBufferInfo = &pixelRecord;
+            written++;
+        }
         // The share again as texels of four floats and of four dwords; the
         // shadow is not for a shader to read that way.
         struct { VkBufferView* view; VkFormat format; uint32_t binding; } const texels[2] = {
@@ -826,12 +869,14 @@ void vk::renderer::Shutdown()
     // commands may still be with the recorder thread.
     vk::record::Stop();
     StopKnown();
+    StopShadowTwins();
     StopWarmupScheduler();
     ReportKnown();
     vkDeviceWaitIdle(g.device);
     vk::gpu_time::Stop();
     StopPassTimes();
     SceneReport();
+    ReportMemory();
     StopPreparing();
     vk::display::Shutdown();
     SaveCachesAtEnd();
@@ -856,6 +901,7 @@ void vk::renderer::Shutdown()
     g.lastPipeline = VK_NULL_HANDLE;
     for (State::RecentPipeline& recent : g.recentPipelines) recent = {};
     g.awaited = {};
+    g.shadowTwins = {};
     for (State::DrawnFrame& frame : g.drawn) frame = {};
     g.shaders.clear();
     g.readBackSlots.clear();
@@ -878,12 +924,14 @@ void vk::renderer::Shutdown()
             if (resolved.gammaView) vkDestroyImageView(g.device, resolved.gammaView, nullptr);
             if (resolved.attachmentView) vkDestroyImageView(g.device, resolved.attachmentView, nullptr);
             DestroyResolveVolume(resolved);
+            DestroyResolveStencil(resolved);
             if (resolved.image) vkDestroyImage(g.device, resolved.image, nullptr);
             if (resolved.memory) vkFreeMemory(g.device, resolved.memory, nullptr);
         }
     g.resolvedTo.clear();
     g.fetchedWidth.clear();
     g.fetchedVolume.clear();
+    g.stencilFetched.clear();
     g.resolveEpoch++;
     g.resolveDestinations++;
     if (g.readBack) vkDestroyBuffer(g.device, g.readBack, nullptr);
@@ -930,6 +978,8 @@ void vk::renderer::Shutdown()
 }
 
 bool vk::renderer::Ready() { return g.ready; }
+
+uint32_t vk::renderer::SampleCounts() { return g.drawableCounts.load(std::memory_order_relaxed); }
 
 void vk::renderer::Idle() { vk::record::Flush(); }
 

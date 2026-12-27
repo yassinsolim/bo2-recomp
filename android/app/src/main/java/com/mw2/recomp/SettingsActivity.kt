@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
  * the moment it is touched: there is no "apply", because there is nothing
  * to apply to -- the values are read when a run starts.
  */
-class SettingsActivity : AppCompatActivity() {
+class SettingsActivity : PadActivity() {
 
     companion object {
         const val EXTRA_TAB = "mw2.tab"
@@ -37,6 +37,9 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private lateinit var prefs: Prefs
+
+    /** Which server check of the performance reports' switch counts: one for the process, as a check outlives its screen (PerfOptIn). */
+    private val perfOptIn = PerfOptIn.process
 
     /** Whether the phone's graphics chip is a Mali, where the Resolution scale sizes the 3D scene (ResolutionScale). */
     private val onMali: Boolean by lazy { ResolutionScale.isMali(DeviceInfo.gpu(this)) }
@@ -119,7 +122,8 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(R.layout.activity_settings)
         prefs = Prefs(this)
         colorValues(
-            R.id.resolution_label, R.id.render_scale_label, R.id.detail_label, R.id.fps_limit_label,
+            R.id.resolution_label, R.id.render_scale_label, R.id.detail_label, R.id.anti_aliasing_label,
+            R.id.fps_limit_label,
             R.id.sun_shadows_label, R.id.small_gpu_label, R.id.screen_label, R.id.scene_label, R.id.driver_label, R.id.fov_label, R.id.texture_label,
             R.id.touch_look_label, R.id.touch_look_vertical_label, R.id.touch_look_aiming_label, R.id.gyro_label,
             R.id.gyro_sensitivity_label, R.id.bot_count_label, R.id.bot_skill_label,
@@ -157,7 +161,23 @@ class SettingsActivity : AppCompatActivity() {
         bindGraphics()
         showGraphics()
 
-        switch(R.id.msaa, prefs.multisampling) { prefs.multisampling = it }
+        val sampleCounts = AntiAliasing.counts(prefs.sampleCounts, prefs.multisampling)
+        val antiAliasingStops = AntiAliasing.offered(sampleCounts, prefs.antiAliasing)
+        val antiAliasingNames = resources.getStringArray(R.array.anti_aliasing_choices).toList()
+        fun antiAliasingText(place: Int) = getString(
+            R.string.anti_aliasing, AntiAliasing.label(antiAliasingStops[place], sampleCounts, antiAliasingNames),
+        )
+        val antiAliasingLabel: TextView = findViewById(R.id.anti_aliasing_label)
+        val antiAliasing: SeekBar = findViewById(R.id.anti_aliasing)
+        antiAliasing.max = antiAliasingStops.size - 1
+        antiAliasing.progress = AntiAliasing.place(prefs.antiAliasing, sampleCounts)
+        antiAliasingLabel.text = antiAliasingText(antiAliasing.progress)
+        antiAliasing.setOnSeekBarChangeListener(object : Simple() {
+            override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
+                antiAliasingLabel.text = antiAliasingText(value)
+                if (fromUser) prefs.antiAliasing = antiAliasingStops[value]
+            }
+        })
         // uClamp: the scheduler's utilization clamp on the game thread.
         // Shown only on an Adreno 6xx gen1, the class it is meant for and
         // whose kernel the player's custom build has it in; elsewhere the
@@ -257,6 +277,15 @@ class SettingsActivity : AppCompatActivity() {
         })
 
         switch(R.id.stats, prefs.showStats) { prefs.showStats = it }
+        val statsPlaces = listOf(
+            R.id.stats_place_top_left, R.id.stats_place_top_center, R.id.stats_place_top_right,
+            R.id.stats_place_bottom_left, R.id.stats_place_bottom_center, R.id.stats_place_bottom_right,
+        ) // in StatsPlace's numbering
+        val statsPlaceGroup: RadioGroup = findViewById(R.id.stats_place)
+        statsPlaceGroup.check(statsPlaces[prefs.statsPlace.place])
+        statsPlaceGroup.setOnCheckedChangeListener { _, checked ->
+            statsPlaces.indexOf(checked).takeIf { it >= 0 }?.let { prefs.statsPlace.place = it }
+        }
         switch(R.id.achievement_popups, prefs.achievementPopups) { prefs.achievementPopups = it }
         switch(R.id.achievement_sound, prefs.achievementSound) { prefs.achievementSound = it }
 
@@ -308,13 +337,14 @@ class SettingsActivity : AppCompatActivity() {
         switch(R.id.menu_button, prefs.menuButton.shown) { shown ->
             if (shown) prefs.menuButton.show()
             else if (prefs.menuButton.hide()) {
-                AlertDialog.Builder(this)
+                PadScreens.dialog(this)
                     .setMessage(R.string.menu_hidden_notice)
                     .setPositiveButton(R.string.close, null)
                     .show()
             }
         }
         switch(R.id.gamepad, prefs.gamepadEnabled) { prefs.gamepadEnabled = it }
+        switch(R.id.swap_face_buttons, prefs.swapFaceButtons) { prefs.swapFaceButtons = it }
         switch(R.id.lan_accept, prefs.lanAccept) { prefs.lanAccept = it }
         val lanIface: EditText = findViewById(R.id.lan_iface)
         lanIface.setText(prefs.lanIface)
@@ -325,16 +355,25 @@ class SettingsActivity : AppCompatActivity() {
             findViewById<TextView>(R.id.perf_hint).text = getString(R.string.perf_reports_hint, PerfReports.privacyPage)
             val perfSwitch: SwitchCompat = findViewById(R.id.perf_reports)
             switch(R.id.perf_reports, PerfReports.chosen(this)) { on ->
-                if (!on) PerfReports.choose(this, false)
+                if (!on) {
+                    perfOptIn.cancel()
+                    PerfReports.choose(this, false)
+                }
                 // Turned on only where there is somewhere to send them: a
                 // queue that waits for a server that is not there is no use.
-                else kotlin.concurrent.thread(name = "perf-health", isDaemon = true) {
-                    val answers = PerfReports.serverAnswers(applicationContext, fresh = true)
-                    runOnUiThread {
-                        if (answers) PerfReports.choose(this, true)
-                        else {
-                            perfSwitch.isChecked = false
-                            android.widget.Toast.makeText(this, R.string.perf_no_server, android.widget.Toast.LENGTH_LONG).show()
+                else {
+                    val check = perfOptIn.begin()
+                    kotlin.concurrent.thread(name = "perf-health", isDaemon = true) {
+                        val answers = PerfReports.serverAnswers(applicationContext, fresh = true)
+                        runOnUiThread {
+                            when (perfOptIn.settle(check, answers)) {
+                                PerfOptIn.Verdict.ENABLE -> PerfReports.choose(this, true)
+                                PerfOptIn.Verdict.IGNORE -> Unit
+                                PerfOptIn.Verdict.REFUSE -> {
+                                    perfSwitch.isChecked = false
+                                    android.widget.Toast.makeText(this, R.string.perf_no_server, android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            }
                         }
                     }
                 }
@@ -364,6 +403,14 @@ class SettingsActivity : AppCompatActivity() {
             val relayAddress: EditText = findViewById(R.id.relay_address)
             relayAddress.setText(prefs.relayAddress)
             relayAddress.doAfterTextChanged { prefs.relayAddress = it.toString() }
+            switch(R.id.social, prefs.social) { prefs.social = it }
+            val socialAddress: EditText = findViewById(R.id.social_address)
+            socialAddress.setText(prefs.socialAddress)
+            socialAddress.hint = Prefs.DEFAULT_SOCIAL_ADDRESS
+            socialAddress.doAfterTextChanged {
+                prefs.socialAddress = it.toString()
+                socialAddress.error = if (SocialClient.address(it.toString()) == null) getString(R.string.social_address_wrong) else null
+            }
             if (Title.isMw3) {
                 findViewById<android.view.View>(R.id.live_sign_in_group).visibility = android.view.View.VISIBLE
                 switch(R.id.live_sign_in, prefs.liveSignIn) { prefs.liveSignIn = it }
@@ -417,7 +464,12 @@ class SettingsActivity : AppCompatActivity() {
             { getString(R.string.touch_look_aiming, 25 + it * 5) },
             { prefs.touchLookAiming = (25 + it * 5) / 100f },
         )
-        switch(R.id.tap_to_fire, prefs.tapToFire) { prefs.tapToFire = it }
+        // The double tap's switch says whether it is used (LookSprint.acts).
+        lateinit var showLookSprint: () -> Unit
+        switch(R.id.tap_to_fire, prefs.tapToFire) {
+            prefs.tapToFire = it
+            showLookSprint()
+        }
         switch(R.id.aim_when_firing, prefs.aimWhenFiring) { prefs.aimWhenFiring = it }
         slider(
             R.id.aim_when_firing_delay, R.id.aim_when_firing_delay_label,
@@ -428,6 +480,10 @@ class SettingsActivity : AppCompatActivity() {
         )
         switch(R.id.floating_stick, prefs.floatingStick) { prefs.floatingStick = it }
         switch(R.id.auto_sprint, prefs.autoSprint) { prefs.autoSprint = it }
+        showLookSprint = switch(
+            R.id.look_sprint, prefs.lookSprint,
+            { if (prefs.tapToFire) getString(R.string.look_sprint_unavailable) else null },
+        ) { prefs.lookSprint = it }
 
         // The gyroscope, where the phone has one.
         if (GyroInput(this).available) {
@@ -446,10 +502,12 @@ class SettingsActivity : AppCompatActivity() {
             // The gyroscope's own left and right, on top of Invert looking
             // left and right above, which a finger takes too.
             switch(R.id.invert_gyro_horizontal, prefs.invertGyroHorizontal) { prefs.invertGyroHorizontal = it }
+            // And its own up and down, on top of Invert looking up and down, the same way.
+            switch(R.id.invert_gyro_vertical, prefs.invertGyroVertical) { prefs.invertGyroVertical = it }
         } else {
             val without = intArrayOf(
                 R.id.gyro, R.id.gyro_label, R.id.gyro_sensitivity, R.id.gyro_sensitivity_label,
-                R.id.invert_gyro_horizontal, R.id.invert_gyro_hint,
+                R.id.invert_gyro_horizontal, R.id.invert_gyro_hint, R.id.invert_gyro_vertical, R.id.invert_gyro_vertical_hint,
             )
             for (id in without) {
                 findViewById<View>(id).visibility = View.GONE
@@ -467,7 +525,7 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.forget).setOnClickListener {
-            AlertDialog.Builder(this)
+            PadScreens.dialog(this)
                 .setTitle(R.string.forget_install)
                 .setMessage(R.string.forget_explained)
                 .setNegativeButton(R.string.cancel, null)
@@ -488,7 +546,7 @@ class SettingsActivity : AppCompatActivity() {
                 if (BuildOnline.inGameFolder(installed)) {
                     prepareBuildOnline { BuildOnline.fromGameFolder(this, installed) }
                 } else {
-                    AlertDialog.Builder(this)
+                    PadScreens.dialog(this)
                         .setTitle(R.string.build_online)
                         .setMessage(R.string.build_online_pick)
                         .setNegativeButton(R.string.cancel, null)
@@ -543,6 +601,7 @@ class SettingsActivity : AppCompatActivity() {
                 } catch (_: Throwable) {
                 }
             }
+            Dlc.clearLog(this)
             storage.text = getString(R.string.logs_cleared)
             refreshStorage(storage)
         }
@@ -553,7 +612,7 @@ class SettingsActivity : AppCompatActivity() {
 
     /** Writes the executables into Download with [write], off the main thread, and says what to do with them. */
     private fun prepareBuildOnline(write: () -> Unit) {
-        val working = AlertDialog.Builder(this)
+        val working = PadScreens.dialog(this)
             .setTitle(R.string.build_online)
             .setMessage(R.string.build_online_working)
             .setCancelable(false)
@@ -567,7 +626,7 @@ class SettingsActivity : AppCompatActivity() {
             }
             runOnUiThread {
                 working.dismiss()
-                val dialog = AlertDialog.Builder(this).setTitle(R.string.build_online)
+                val dialog = PadScreens.dialog(this).setTitle(R.string.build_online)
                 if (failure != null) {
                     dialog.setMessage(getString(R.string.build_online_failed, failure))
                         .setPositiveButton(R.string.close, null)
@@ -771,15 +830,22 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<Button>(R.id.driver_other).setOnClickListener {
             startActivity(Intent(this, DriverActivity::class.java))
         }
-        // Screen: the picture's shape (16:9/4:3) and whether it is fitted to the
-        // screen or stretched to fill it, as one control (PictureShape's screen
-        // stops over Prefs.pictureShape and Prefs.fillScreen). The shape is read
-        // when the game starts; the fill resizes the surface in game. Titles that
-        // do not offer the 4:3 mode (Title.hasPictureShape) only get the 16:9 stops.
+        // Screen: the picture's shape (16:9/4:3, or the screen's own where it is
+        // wider) and whether it is fitted to the screen or stretched to fill it,
+        // as one control (PictureShape's screen stops over Prefs.pictureShape and
+        // Prefs.fillScreen). The shape is read when the game starts; the fill
+        // resizes the surface in game. Titles that do not offer the 4:3 mode
+        // (Title.hasPictureShape) only get the 16:9 stops, and Ultrawide is a
+        // stop only where the title and the screen offer it.
         val screenLabel: TextView = findViewById(R.id.screen_label)
         val screen: SeekBar = findViewById(R.id.screen)
-        screen.max = if (Title.hasPictureShape) PictureShape.SCREEN_COUNT - 1 else PictureShape.SCREEN_WIDE_FILL
-        screen.progress = prefs.screenMode
+        val stops = screenStops()
+        val ultrawide = stops > PictureShape.SCREEN_ULTRAWIDE
+        screen.max = stops - 1
+        screen.progress = PictureShape.shownMode(prefs.screenMode, stops)
+        findViewById<TextView>(R.id.screen_hint).text = if (ultrawide) {
+            getString(R.string.screen_hint) + " " + getString(R.string.screen_ultrawide_hint)
+        } else getString(R.string.screen_hint)
         screen.setOnSeekBarChangeListener(object : Simple() {
             override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
                 screenLabel.text = screenText(value)
@@ -793,6 +859,10 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    /** How many stops the Screen control has for this title on this screen. */
+    private fun screenStops(): Int =
+        PictureShape.screenStops(Title.hasPictureShape, PictureShape.ultrawideScreen(this) != null)
+
     private fun screenText(mode: Int): String = getString(
         R.string.screen,
         getString(
@@ -800,6 +870,7 @@ class SettingsActivity : AppCompatActivity() {
                 PictureShape.SCREEN_WIDE_FILL -> R.string.screen_wide_fill
                 PictureShape.SCREEN_4_3_FIT -> R.string.screen_4_3_fit
                 PictureShape.SCREEN_4_3_FILL -> R.string.screen_4_3_fill
+                PictureShape.SCREEN_ULTRAWIDE -> R.string.screen_ultrawide
                 else -> R.string.screen_wide_fit
             },
         ),
@@ -856,8 +927,8 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.depth_of_field_label).text = depthOfFieldText(prefs.depthOfField)
 
         val screen: SeekBar = findViewById(R.id.screen)
-        screen.progress = prefs.screenMode
-        findViewById<TextView>(R.id.screen_label).text = screenText(prefs.screenMode)
+        screen.progress = PictureShape.shownMode(prefs.screenMode, screenStops())
+        findViewById<TextView>(R.id.screen_label).text = screenText(screen.progress)
 
         val renderScale: SeekBar = findViewById(R.id.render_scale)
         renderScale.progress = (prefs.renderScale - 1).coerceIn(0, 2)
@@ -911,7 +982,7 @@ class SettingsActivity : AppCompatActivity() {
                     copyVoiceFolders(found.path)
                     return@runOnUiThread
                 }
-                AlertDialog.Builder(this)
+                PadScreens.dialog(this)
                     .setTitle(R.string.voice_language)
                     .setMessage(R.string.voice_language_needs_disc)
                     .setCancelable(false)
@@ -932,7 +1003,7 @@ class SettingsActivity : AppCompatActivity() {
             voiceNotCopied(getString(R.string.unknown_reason))
             return
         }
-        val copying = AlertDialog.Builder(this)
+        val copying = PadScreens.dialog(this)
             .setTitle(R.string.voice_language)
             .setMessage(getString(R.string.voice_language_copying, DiscImage.label(this, image)))
             .setCancelable(false)
@@ -958,7 +1029,7 @@ class SettingsActivity : AppCompatActivity() {
                 else if (GameLanguage.missingFolder(gameDirectory, prefs.installDiscImage, prefs.voiceLanguage)) {
                     voiceNotCopied(getString(R.string.voice_language_not_on_disc))
                 } else {
-                    AlertDialog.Builder(this)
+                    PadScreens.dialog(this)
                         .setTitle(R.string.voice_language)
                         .setMessage(R.string.voice_language_copied)
                         .setPositiveButton(R.string.close, null)
@@ -972,7 +1043,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun voiceNotCopied(why: String?) {
         voiceGroup?.check(voiceDefault)
         if (why == null) return
-        AlertDialog.Builder(this)
+        PadScreens.dialog(this)
             .setTitle(R.string.voice_language)
             .setMessage(getString(R.string.voice_language_copy_failed, why))
             .setPositiveButton(R.string.close, null)
@@ -1034,7 +1105,7 @@ class SettingsActivity : AppCompatActivity() {
                 getString(R.string.install_failed, e.message ?: "")
             }
             runOnUiThread {
-                AlertDialog.Builder(this)
+                PadScreens.dialog(this)
                     .setTitle(R.string.install_mods)
                     .setMessage(text)
                     .setPositiveButton(R.string.close, null)
@@ -1087,7 +1158,7 @@ class SettingsActivity : AppCompatActivity() {
                     }
                 },
                 getString(R.string.view_log) to listOf(
-                    "game.log", "launcher.log", "last-crash-game.txt", "last-crash-launcher.txt",
+                    "game.log", "launcher.log", "last-crash-game.txt", "last-crash-launcher.txt", Dlc.LOG,
                 ).sumOf {
                     try {
                         java.io.File(filesDir, it).length()
@@ -1139,23 +1210,34 @@ class SettingsActivity : AppCompatActivity() {
         })
     }
 
-    private fun switch(id: Int, initial: Boolean, onChange: (Boolean) -> Unit) {
+    /**
+     * A switch with On or Off under its label. [unused] names why the
+     * setting does nothing just now, or null while it acts: the reason is
+     * shown in the place of On and Off and the switch is greyed and cannot
+     * be changed, its value kept. What is returned shows the switch again,
+     * for when the reason has changed.
+     */
+    private fun switch(id: Int, initial: Boolean, unused: () -> String? = { null }, onChange: (Boolean) -> Unit): () -> Unit {
         val view: SwitchCompat = findViewById(id)
         val label = view.text.toString()
         fun show(on: Boolean) {
-            val state = getString(if (on) R.string.state_on else R.string.state_off)
+            val why = unused()
+            val state = why ?: getString(if (on) R.string.state_on else R.string.state_off)
             val text = android.text.SpannableString(label + "\n" + state)
             val from = label.length + 1
             text.setSpan(android.text.style.RelativeSizeSpan(0.8f), from, text.length, 0)
             text.setSpan(
-                android.text.style.ForegroundColorSpan(if (on) 0xFFFF7A1A.toInt() else 0xFF7D8792.toInt()),
+                android.text.style.ForegroundColorSpan(if (on && why == null) 0xFFFF7A1A.toInt() else 0xFF7D8792.toInt()),
                 from, text.length, 0,
             )
             view.text = text
+            view.isEnabled = why == null
+            view.alpha = if (why == null) 1f else 0.5f
         }
         view.isChecked = initial
         show(initial)
         view.setOnCheckedChangeListener { _, checked -> show(checked); onChange(checked) }
+        return { show(view.isChecked) }
     }
 
     /** Paints the value after the last ": " of a label in the accent colour. */

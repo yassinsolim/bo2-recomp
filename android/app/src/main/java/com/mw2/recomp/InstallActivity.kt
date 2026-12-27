@@ -60,7 +60,7 @@ import kotlin.concurrent.thread
  *              to name a folder of already-extracted files -- but reading
  *              outside the app's own folder needs the all-files permission.
  */
-class InstallActivity : AppCompatActivity() {
+class InstallActivity : PadActivity() {
 
     private lateinit var prefs: Prefs
     private lateinit var sourceText: TextView
@@ -94,11 +94,8 @@ class InstallActivity : AppCompatActivity() {
     @Volatile
     private var running = false
 
-    @Volatile
-    private var copying = false
-
-    @Volatile
-    private var activeCopyStream: java.io.InputStream? = null
+    /** The cloud documents being copied in, each with its own go-ahead. */
+    private val imports = ImportJobs()
     private var tuDownloadId: Long = -1
     private var tuTarget: File? = null
 
@@ -185,23 +182,21 @@ class InstallActivity : AppCompatActivity() {
                 tuTarget = null
                 progress.isIndeterminate = false
             }
-            copying = false
-            try { activeCopyStream?.close() } catch (_: Throwable) {}
+            imports.cancelAll()
             cancel.isEnabled = false
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (!running && !copying) {
+                if (!running && !imports.busy) {
                     finish()
                     return
                 }
-                AlertDialog.Builder(this@InstallActivity)
+                PadScreens.dialog(this@InstallActivity)
                     .setMessage(R.string.install_running_warning)
                     .setNegativeButton(R.string.cancel, null)
                     .setPositiveButton(R.string.close) { _, _ ->
-                        copying = false
-                        try { activeCopyStream?.close() } catch (_: Throwable) {}
+                        imports.cancelAll()
                         if (NativeBridge.isLoaded()) NativeBridge.nativeCancelInstall()
                     }
                     .show()
@@ -262,7 +257,7 @@ class InstallActivity : AppCompatActivity() {
                 else -> {
                     val found = DiscImage.inFolder(this, folder)
                     if (found.games.isEmpty() && found.installs.isEmpty()) {
-                        AlertDialog.Builder(this)
+                        PadScreens.dialog(this)
                             .setMessage(getString(R.string.folder_nothing, image))
                             .setPositiveButton(R.string.close, null)
                             .show()
@@ -309,7 +304,9 @@ class InstallActivity : AppCompatActivity() {
         linkMode.isEnabled = !extracted
         modeNote.visibility = if (extracted) View.VISIBLE else View.GONE
         if (extracted || prefs.installByCopy) copyMode.isChecked = true else linkMode.isChecked = true
-        begin.isEnabled = NativeBridge.isLoaded() && (source.isNotEmpty() || installDisc.isNotEmpty())
+        // Not while a disc chosen with this one is still being copied in, nor while an install runs.
+        begin.isEnabled = NativeBridge.isLoaded() && (source.isNotEmpty() || installDisc.isNotEmpty()) &&
+            !imports.busy && !running
     }
 
     /** One of Advanced Warfare's two discs as the source's box names it. */
@@ -354,8 +351,16 @@ class InstallActivity : AppCompatActivity() {
         val name = documentName(uri)
         val size = documentSize(uri)
         val target = File(getExternalFilesDir(null) ?: filesDir, "import")
-        target.mkdirs()
+        if (!GameFolder.make(target)) {
+            PadScreens.dialog(this)
+                .setMessage(R.string.setup_game_folder_missing)
+                .setPositiveButton(R.string.close, null)
+                .show()
+            return
+        }
         val destination = File(target, name)
+        // What a copy the system ended mid-way left is space this one has.
+        if (!imports.busy) ImportCopy.clearPartials(target)
 
         val free = StatFs(target.absolutePath).availableBytes
         val needed = size
@@ -369,17 +374,20 @@ class InstallActivity : AppCompatActivity() {
             getString(R.string.import_explained_unknown)
         }
 
-        AlertDialog.Builder(this)
+        PadScreens.dialog(this)
             .setTitle(R.string.import_file)
             .setMessage(message)
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.import_file) { _, _ ->
-                if (needed > 0 && free < needed) {
-                    AlertDialog.Builder(this)
+                // Measured when the player says yes: another document chosen
+                // with this one may have started copying since.
+                val freeNow = StatFs(target.absolutePath).availableBytes
+                if (needed > 0 && imports.room(freeNow, destination) < needed) {
+                    PadScreens.dialog(this)
                         .setMessage(
                             getString(
                                 R.string.no_space,
-                                android.text.format.Formatter.formatFileSize(this, free),
+                                android.text.format.Formatter.formatFileSize(this, freeNow),
                             )
                         )
                         .setPositiveButton(R.string.close, null)
@@ -392,55 +400,48 @@ class InstallActivity : AppCompatActivity() {
     }
 
     private fun copyIn(uri: Uri, destination: File, size: Long) {
-        copying = true
+        val job = imports.start(size)
         setBusy(true)
         progress.isIndeterminate = size <= 0
         thread(name = "import") {
             var failure: String? = null
-            var copied = 0L
             try {
-                contentResolver.openInputStream(uri).use { input ->
-                    if (input == null) throw IllegalStateException("no stream")
-                    activeCopyStream = input
-                    destination.outputStream().use { output ->
-                        val buffer = ByteArray(1 shl 20)
-                        var shown = 0L
-                        while (copying) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            copied += read
-                            if (copied - shown > 8L * 1024 * 1024) {
-                                shown = copied
-                                val done = copied
-                                handler.post {
-                                    if (size > 0) progress.progress = ((done * 1000) / size).toInt()
-                                    progressText.text = getString(
-                                        R.string.copying,
-                                        android.text.format.Formatter.formatFileSize(this, done),
-                                    )
-                                }
+                val input = contentResolver.openInputStream(uri) ?: throw IllegalStateException("no stream")
+                job.stream = input
+                var shown = 0L
+                val result = input.use {
+                    ImportCopy.copy(it, destination, size, { job.going }) { done ->
+                        job.copied = done
+                        if (done - shown > 8L * 1024 * 1024) {
+                            shown = done
+                            handler.post {
+                                if (size > 0) progress.progress = ((done * 1000) / size).toInt()
+                                progressText.text = getString(
+                                    R.string.copying,
+                                    android.text.format.Formatter.formatFileSize(this, done),
+                                )
                             }
                         }
                     }
                 }
-                if (!copying) {
-                    destination.delete()
-                    failure = getString(R.string.install_cancelled)
-                } else if (size > 0 && copied < size) {
-                    destination.delete()
-                    failure = "Incomplete copy: expected $size bytes, got $copied bytes"
+                failure = when (result) {
+                    is ImportCopy.Result.Done -> null
+                    is ImportCopy.Result.Cancelled -> getString(R.string.install_cancelled)
+                    is ImportCopy.Result.Short -> "Incomplete copy: expected ${result.expected} bytes, got ${result.copied} bytes"
+                    is ImportCopy.Result.Failed -> result.error.message ?: "copy failed"
                 }
             } catch (error: Throwable) {
-                destination.delete()
-                failure = if (!copying) getString(R.string.install_cancelled) else (error.message ?: "copy failed")
+                failure = if (!job.going) getString(R.string.install_cancelled) else (error.message ?: "copy failed")
             } finally {
-                activeCopyStream = null
+                job.stream = null
             }
             handler.post {
-                copying = false
-                progress.isIndeterminate = false
-                setBusy(false)
+                imports.finish(job)
+                // Another document chosen with this one may still be copying.
+                if (!imports.busy) {
+                    progress.isIndeterminate = false
+                    setBusy(false)
+                }
                 if (failure == null) {
                     progressText.text = ""
                     useSource(destination.absolutePath)
@@ -504,7 +505,7 @@ class InstallActivity : AppCompatActivity() {
                     startChecked()
                     return@post
                 }
-                AlertDialog.Builder(this)
+                PadScreens.dialog(this)
                     .setTitle(R.string.disc_check_title)
                     .setMessage(doubts.joinToString("\n\n") { DiscCheck.warning(this, it) })
                     .setPositiveButton(R.string.setup_disc_pick_other) { _, _ -> pick.performClick() }
@@ -516,8 +517,17 @@ class InstallActivity : AppCompatActivity() {
 
     private fun startChecked() {
         if (!NativeBridge.isLoaded() || running) return
-        val target = gameDirectory()
-        target.mkdirs()
+        // Asked of the system again, as the folder may be gone since the last try (C0592); a StatFs of a path
+        // that is not there throws, which on this thread ends the app.
+        val target = GameFolder.ensure(this)
+        if (target == null) {
+            PadScreens.dialog(this)
+                .setTitle(R.string.install_game)
+                .setMessage(R.string.setup_game_folder_missing)
+                .setPositiveButton(R.string.close, null)
+                .show()
+            return
+        }
         val link = linkMode.isEnabled && linkMode.isChecked
         // Asked for by hand or by the launcher, the way it is done is the
         // player's choice from here on.
@@ -525,7 +535,7 @@ class InstallActivity : AppCompatActivity() {
 
         val free = StatFs(target.absolutePath).availableBytes
         if (!link && free < 7L * 1024 * 1024 * 1024) {
-            AlertDialog.Builder(this)
+            PadScreens.dialog(this)
                 .setTitle(R.string.install_game)
                 .setMessage(
                     getString(
@@ -557,6 +567,9 @@ class InstallActivity : AppCompatActivity() {
             var error: String? = null
             var failedImage = ""
             for (image in queue) {
+                // For each disc: the folder may be gone since the one before (C0592). The install is attempted even
+                // when it cannot be made from here, as before; the sentence is said only if that fails too.
+                val made = GameFolder.ensure(this)
                 val from = if (isFolder(image)) image else DiscImage.source(this, image)
                 if (from == null) {
                     error = getString(R.string.source_unreadable, DiscImage.label(this, image))
@@ -572,7 +585,7 @@ class InstallActivity : AppCompatActivity() {
                 // The game's own process opens the image for itself.
                 DiscImage.close(from)
                 if (error != null) {
-                    failedImage = image
+                    if (made == null) error = getString(R.string.setup_game_folder_missing) else failedImage = image
                     break
                 }
                 // What the game reads this disc from, said as soon as it is
@@ -634,12 +647,15 @@ class InstallActivity : AppCompatActivity() {
             installedDone(target)
         } else {
             // An image refused for what is in it is compared with the supported disc, which says whether the disc is the cause (WrongDisc).
-            val said = if (failedImage.isEmpty() || isFolder(failedImage)) getString(R.string.install_failed, error) else {
+            // CANCEL is no failure and the disc is not at fault: its sentence says what is kept, and nothing is compared.
+            val said = if (InstallError.isCancelled(error) || failedImage.isEmpty() || isFolder(failedImage)) {
+                InstallError.said(error, { getString(R.string.install_cancelled) }, { getString(R.string.install_failed, it) })
+            } else {
                 DiscHash.start(this, rejected = failedImage)
                 WrongDisc.explain(this, listOf(failedImage), getString(R.string.install_failed, error))
             }
             progressText.text = said
-            AlertDialog.Builder(this)
+            PadScreens.dialog(this)
                 .setTitle(R.string.install_game)
                 .setMessage(said)
                 .setPositiveButton(R.string.close, null)
@@ -677,7 +693,7 @@ class InstallActivity : AppCompatActivity() {
      * are also what a return to the copied game would use.
      */
     private fun offerToRemoveCopies(target: File) {
-        AlertDialog.Builder(this)
+        PadScreens.dialog(this)
             .setTitle(R.string.install_game)
             .setMessage(
                 getString(R.string.copies_found, android.text.format.Formatter.formatFileSize(this, copies)),
@@ -721,7 +737,7 @@ class InstallActivity : AppCompatActivity() {
             GameActivity.start(this, titleToStart()) { finish() }
             return
         }
-        val dialog = AlertDialog.Builder(this)
+        val dialog = PadScreens.dialog(this)
             .setTitle(R.string.install_game)
             .setNegativeButton(R.string.close) { _, _ -> finish() }
         if (playable) {
@@ -818,7 +834,7 @@ class InstallActivity : AppCompatActivity() {
                 if (error == null) installedDone(target)
                 else {
                     progressText.text = getString(R.string.install_failed, error)
-                    AlertDialog.Builder(this)
+                    PadScreens.dialog(this)
                         .setTitle(R.string.install_game)
                         .setMessage(getString(R.string.install_failed, error))
                         .setPositiveButton(R.string.close, null)
@@ -853,8 +869,7 @@ class InstallActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacksAndMessages(null)
-        copying = false
-        try { activeCopyStream?.close() } catch (_: Throwable) {}
+        imports.cancelAll()
         try {
             unregisterReceiver(tuDownloadDone)
         } catch (_: Throwable) {

@@ -177,6 +177,19 @@ counts over HTTPS every 10 minutes and posts when either stops or comes back.
 the relay's address (`relay.example.com`, or `relay.example.com:<port>` for
 another port than 3074), and PASSWORD.
 
+**When the project's relay moves** to another address, a player's router or
+provider can keep giving `mw3.yassin.app` the old one for weeks (C0424). A copy
+whose relay says nothing at the address its network gave tries the address the
+relay was last known at: the one in `runtime/online/known_address.h`, or the
+one the newest release notes give in a `Relay address: <IPv4>` line, which the
+Android app's update check reads (CROSSPLAY.md, the release policy). So a move
+takes both: the new address in that header for the next build, and the line in
+the notes of each game's next release for the copies already out there. The
+line's address must name one host: one that begins with 0 or is 224 or above
+(multicast, reserved, the broadcast 255.255.255.255) is not taken, by the app
+or by the runtime, nor by the app a loopback (127.x.x.x), and the built-in one
+stays.
+
 The relay logs a line, with the time in UTC, for each player who joins,
 leaves, goes quiet, or is refused, and why, and for each packet a limit
 drops: at most 20 lines every 10 s about each of these, then one line that

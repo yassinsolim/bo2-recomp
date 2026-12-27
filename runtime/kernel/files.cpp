@@ -26,6 +26,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -81,6 +83,57 @@ namespace
 #endif
     }
 
+    // The bytes of a mounted save package's files that the storage refused
+    // to write, until they are written again or cut off (UnmountDevice). By
+    // range rather than by file: a title that writes the same bytes again
+    // without starting the file from empty has a whole save, which must not
+    // be swapped for the older backup, and one that writes only part of
+    // them again does not.
+    struct FailedWrites
+    {
+        std::mutex lock;
+        std::map<fs::path, std::map<uint64_t, uint64_t>> ranges;   // file -> start -> end
+
+        void Note(const fs::path& p, uint64_t start, uint64_t end)
+        {
+            if (end <= start) end = start + 1;              // a refused empty write still counts
+            std::lock_guard g(lock);
+            auto& r = ranges[p];
+            Cut(r, start, end);
+            r[start] = end;
+        }
+        // Written as the title asked.
+        void Wrote(const fs::path& p, uint64_t start, uint64_t end)
+        {
+            std::lock_guard g(lock);
+            auto it = ranges.find(p);
+            if (it == ranges.end()) return;
+            Cut(it->second, start, end);
+            if (it->second.empty()) ranges.erase(it);
+        }
+        // The file ends at `size` now: what failed past it is gone.
+        void Truncated(const fs::path& p, uint64_t size)
+        {
+            Wrote(p, size, UINT64_MAX);
+        }
+        // Started again from empty.
+        void Forget(const fs::path& p) { std::lock_guard g(lock); ranges.erase(p); }
+        bool Any()                     { std::lock_guard g(lock); return !ranges.empty(); }
+
+    private:
+        static void Cut(std::map<uint64_t, uint64_t>& r, uint64_t start, uint64_t end)
+        {
+            std::map<uint64_t, uint64_t> kept;
+            for (const auto& [s, e] : r)
+            {
+                if (e <= start || s >= end) { kept[s] = e; continue; }
+                if (s < start) kept[s] = start;
+                if (e > end) kept[end] = e;
+            }
+            r.swap(kept);
+        }
+    };
+
     struct FileObject : Object
     {
         std::FILE* handle = nullptr;
@@ -89,6 +142,8 @@ namespace
         bool isDirectory = false;
         bool writable = false;
         bool deleteOnClose = false;
+        // The save package's record of failed writes, for a writable file.
+        std::shared_ptr<FailedWrites> failed;
         // Xenia exposes Harddisk0\\Partition0 as a zero-length NullDevice;
         // it has a handle but no host FILE* backing it.
         bool nullDevice = false;
@@ -101,8 +156,22 @@ namespace
         uint64_t position = 0;
         std::mutex lock;
         // Whether it is a fastfile, which the title's database thread loads a
-        // level from (title_pulse.h); -1 until it has been read from.
-        int8_t zone = -1;
+        // level from (title_pulse.h).
+        bool zone = false;
+        // Its name when the title's loader reads it (a fastfile, or
+        // imagefile<n>.pak, the textures' larger levels), else empty.
+        std::string loaderName;
+        // Sets both, before the handle is given out: two threads may read
+        // through it at once.
+        void NoteKind()
+        {
+            const std::string extension = path.extension().string();
+            zone = extension.size() == 3 && (extension[1] | 0x20) == 'f' && (extension[2] | 0x20) == 'f';
+            std::string name = path.filename().string();
+            std::string start = name.substr(0, 9);
+            for (char& c : start) c = char(std::tolower(uint8_t(c)));
+            if (zone || start == "imagefile") loaderName = std::move(name);
+        }
         // A folder being listed (NtQueryDirectoryFile): what it holds that the
         // first call's pattern names, and how far the calls have got.
         struct Listed { std::string name; uint64_t size = 0; bool directory = false; };
@@ -267,6 +336,10 @@ namespace
         // file of the volume (MountContent).
         std::vector<std::shared_ptr<ReadVolume>> joined;
         std::string marker, markerIs;
+        // A save package's previous save, kept when the title had it emptied
+        // (MountDevice): empty for none.
+        fs::path backup;
+        std::shared_ptr<FailedWrites> failed;
     };
     std::mutex g_mountLock;
     std::map<std::string, Mount> g_mounts;
@@ -512,12 +585,14 @@ namespace
     }
 
     // The level being played, as the title last asked for one: every one of
-    // these games asks for "<level>_load" while a level loads and for
+    // these games but one asks for "<level>_load" while a level loads and for
     // nothing else by such a name -- a fastfile with the picture shown
     // meanwhile, or the campaign's briefing film. Advanced Warfare asks for
     // its title update's ("patch_<level>_load.ff") after the level's own,
     // and a localised one lies in the language's folder under the
     // language's three letters ("english\eng_<level>_load.ff").
+    // Black Ops II's multiplayer asks for the level's pictures instead
+    // ("mp_meltdown.ipak"); its other image packs begin with neither prefix.
     std::mutex g_levelLock;
     std::string g_level;
 
@@ -525,6 +600,15 @@ namespace
     {
         const size_t folder = relative.find_last_of("\\/");
         std::string name = Lower(folder == std::string::npos ? relative : relative.substr(folder + 1));
+#if defined(BO2_TITLE)
+        // Zombies also asks for its map's parts (zm_transit_common,
+        // zm_transit_gump_busstation): the map is the name without them.
+        if ((name.starts_with("mp_") || name.starts_with("zm_")) && name.ends_with(".ipak"))
+        {
+            if (name.ends_with("_common.ipak") || name.find("_gump_") != std::string::npos) return;
+            name.replace(name.size() - 5, 5, "_load.ff");
+        }
+#endif
         const size_t dot = name.rfind('.');
         if (dot == std::string::npos || (name.compare(dot, std::string::npos, ".ff") != 0 &&
                                          name.compare(dot, std::string::npos, ".bik") != 0))
@@ -638,6 +722,7 @@ namespace
             if (disposition == FILE_CREATE) return X_STATUS_OBJECT_NAME_COLLISION;
             auto f = std::make_shared<FileObject>();
             f->path = relative;
+            f->NoteKind();
             f->volume = found.volume;
             f->entry = entry;
             f->size = entry->size;
@@ -678,6 +763,7 @@ namespace
 
         auto f = std::make_shared<FileObject>();
         f->path = resolved;
+        f->NoteKind();
         std::error_code ec;
         if ((options & FILE_DIRECTORY_FILE) || (existed && fs::is_directory(resolved, ec)))
         {
@@ -706,6 +792,12 @@ namespace
                 return X_STATUS_OBJECT_NAME_NOT_FOUND;
             }
             f->size = truncate ? 0 : fs::file_size(resolved, ec);
+            if (f->writable && at.failed)
+            {
+                f->failed = at.failed;
+                // Written again from empty: what it holds is this write's.
+                if (truncate) at.failed->Forget(resolved);
+            }
 #ifdef LANGUAGE_CHATTER_PACK
             attachEnglishChatter(*f);
 #endif
@@ -721,10 +813,13 @@ namespace
     }
 }
 
-void kernel::MountDevice(const std::string& name, const fs::path& root)
+void kernel::MountDevice(const std::string& name, const fs::path& root, const fs::path& backup)
 {
     std::lock_guard g(g_mountLock);
-    g_mounts[Lower(name)] = Mount{ root, nullptr, true };
+    Mount mount{ root, nullptr, true };
+    mount.backup = backup;
+    mount.failed = std::make_shared<FailedWrites>();
+    g_mounts[Lower(name)] = std::move(mount);
 }
 
 void kernel::MountVolume(const std::string& name, std::shared_ptr<ReadVolume> volume, const std::string& alsoAtRoot,
@@ -754,8 +849,46 @@ std::string kernel::LevelAsked()
 
 void kernel::UnmountDevice(const std::string& name)
 {
-    std::lock_guard g(g_mountLock);
-    g_mounts.erase(Lower(name));
+    Mount mount;
+    {
+        std::lock_guard g(g_mountLock);
+        auto it = g_mounts.find(Lower(name));
+        if (it == g_mounts.end()) return;
+        mount = std::move(it->second);
+        g_mounts.erase(it);
+    }
+
+    // A save the storage refused (a full phone) leaves a file the title
+    // cannot read back, and the save before it is the backup, which nothing
+    // else puts back for most titles (content.cpp, RotatePackage). The next
+    // save would then delete that backup and keep the broken package as the
+    // new one. So the package is the backup again, and what the failed write
+    // left is kept as "<name>.bad" (where save_mend.h keeps a broken one).
+    if (mount.backup.empty() || !mount.failed || !mount.failed->Any()) return;
+    std::error_code ec;
+    if (!fs::is_directory(mount.backup, ec)) return;
+    fs::path bad = mount.root;
+    bad += ".bad";
+    fs::remove_all(bad, ec);
+    ec.clear();
+    fs::rename(mount.root, bad, ec);
+    if (ec)
+    {
+        LOGW("content: a save write to %s failed and it cannot be moved aside (%s); %s stays",
+             mount.root.string().c_str(), ec.message().c_str(), mount.backup.string().c_str());
+        return;
+    }
+    fs::rename(mount.backup, mount.root, ec);
+    if (ec)
+    {
+        // Put the package back rather than leave no save under its name.
+        LOGW("content: cannot restore %s (%s)", mount.backup.string().c_str(), ec.message().c_str());
+        std::error_code undo;
+        fs::rename(bad, mount.root, undo);
+        return;
+    }
+    LOGW("content: a save write to %s failed; the previous save is back, the failed one is %s",
+         mount.root.filename().string().c_str(), bad.filename().string().c_str());
 }
 
 void kernel::ReportMissingFiles()
@@ -809,15 +942,7 @@ PPC_FUNC(__imp__NtReadFile)
     // A title that reads a level's fastfile is alive, whatever its main
     // thread is waiting for (title_pulse.h). Not any file: its sound goes on
     // streaming while the threads that load wait for each other.
-    if (file)
-    {
-        if (file->zone < 0)
-        {
-            const std::string extension = file->path.extension().string();
-            file->zone = extension.size() == 3 && (extension[1] | 0x20) == 'f' && (extension[2] | 0x20) == 'f';
-        }
-        if (file->zone) title_pulse::Sign();
-    }
+    if (file && file->zone) title_pulse::Sign();
     auto event = LookupHandleAs<Event>(ctx.r4.u32);
     auto* iosb = GuestPtr<XIoStatusBlock>(ctx.r7.u32);
     uint32_t buffer = ctx.r8.u32;
@@ -845,10 +970,13 @@ PPC_FUNC(__imp__NtReadFile)
     {
         std::lock_guard g(file->lock);
         // The Xbox cache/config placeholder is a zero-length NullDevice: reads
-        // complete successfully without transferring bytes (not EOF).
+        // complete successfully without transferring bytes (not EOF). Done is
+        // done: the event the call reset above is set, or a title waiting on
+        // its overlapped read waits forever.
         if (file->nullDevice)
         {
             if (iosb) { iosb->status = X_STATUS_SUCCESS; iosb->information = 0; }
+            if (event) event->Set();
             return;
         }
         // Into a buffer of our own and copied across, not read straight into
@@ -857,9 +985,11 @@ PPC_FUNC(__imp__NtReadFile)
         thread_local std::vector<uint8_t> bounce;
         if (bounce.size() < length) bounce.resize(length);
         size_t got;
+        int error = 0;
+        const uint64_t place = offset >= 0 ? uint64_t(offset) : file->entry ? file->position : Tell(file->handle);
         const double began = movies::On() ? movies::Clock() : 0.0;
 #ifdef LANGUAGE_CHATTER_PACK
-        const uint64_t from = offset >= 0 ? uint64_t(offset) : file->entry ? file->position : Tell(file->handle);
+        const uint64_t from = place;
         if (file->english && g_englishLevelZones && from + length > kEnglishChatterAt)
         {
             const size_t own = from < kEnglishChatterAt ? size_t(kEnglishChatterAt - from) : 0;
@@ -889,8 +1019,27 @@ PPC_FUNC(__imp__NtReadFile)
             // update stream; seeking to where it already is counts as one.
             if (offset >= 0) Seek(file->handle, offset);
             else if (file->writable) std::fseek(file->handle, 0, SEEK_CUR);
-            got = std::fread(bounce.data(), 1, length, file->handle);
+            got = 0;
+            for (;;)
+            {
+                errno = 0;
+                got += std::fread(bounce.data() + got, 1, length - got, file->handle);
+                if (got == length || !std::ferror(file->handle)) break;
+                error = errno;
+                std::clearerr(file->handle);
+                if (error != EINTR) break;      // a signal ended it: go on from there, as ReadVolume::ReadAt does
+                error = 0;
+            }
+            if (error)
+            {
+                static std::atomic<uint32_t> told{ 0 };
+                if (told.fetch_add(1, std::memory_order_relaxed) < 4)
+                    LOGW("disc: a read of %s stopped %zu bytes short, at byte %llu of %llu: %s",
+                         file->path.filename().string().c_str(), length - got, (unsigned long long)(place + got),
+                         (unsigned long long)file->size, std::strerror(error));
+            }
         }
+        if (!file->loaderName.empty()) dirtydisc::NoteRead(file->loaderName, place, length, got, error);
         if (movies::On())
             movies::Read(file->path.filename().string().c_str(), length, offset, movies::Clock() - began);
         std::memcpy(guest::Base() + buffer, bounce.data(), got);
@@ -948,12 +1097,28 @@ PPC_FUNC(__imp__NtWriteFile)
     const int64_t offset = offsetPtr ? int64_t(uint64_t(*GuestPtr<be64>(offsetPtr))) : -1;
     if (offset >= 0) Seek(file->handle, offset);
     else std::fseek(file->handle, 0, SEEK_CUR);          // the same rule, the other way round
-    const size_t put = std::fwrite(guest::Base() + buffer, 1, length, file->handle);
-    std::fflush(file->handle);
+    const uint64_t start = Tell(file->handle);
+    size_t put = std::fwrite(guest::Base() + buffer, 1, length, file->handle);
+    // A small write only fills the C library's buffer, so fwrite counts all
+    // of it even on a full phone: the storage's refusal comes from the flush.
+    // Ignored, the title was told its save was written and the file was left
+    // short or empty.
+    if (std::fflush(file->handle) != 0)
+    {
+        const int error = errno;
+        put = 0;
+        std::clearerr(file->handle);
+        LOGK("write %s failed: %s", file->path.filename().string().c_str(), std::strerror(error));
+    }
     const uint64_t end = Tell(file->handle);
     if (end > file->size) file->size = end;
 
     const uint32_t status = (put == length) ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
+    if (file->failed)
+    {
+        if (status != X_STATUS_SUCCESS) file->failed->Note(file->path, start, start + length);
+        else file->failed->Wrote(file->path, start, start + length);
+    }
     if (iosb) { iosb->status = status; iosb->information = uint32_t(put); }
     if (event) event->Set();
     if (TraceFiles())
@@ -1069,7 +1234,11 @@ PPC_FUNC(__imp__NtSetInformationFile)
         {
             const uint64_t end = *GuestPtr<be64>(buffer);
             std::fflush(file->handle);
-            if (ftruncate(fileno(file->handle), off_t(end)) == 0) file->size = end;
+            if (ftruncate(fileno(file->handle), off_t(end)) == 0)
+            {
+                file->size = end;
+                if (file->failed) file->failed->Truncated(file->path, end);
+            }
         }
         else if (infoClass == FileDispositionInformation)
         {

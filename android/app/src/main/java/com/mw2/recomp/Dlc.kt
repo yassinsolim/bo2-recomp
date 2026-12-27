@@ -6,6 +6,8 @@ import android.provider.DocumentsContract
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 /**
@@ -69,25 +71,14 @@ object Dlc {
     }
 
     /**
-     * What a file says it is (PackageCheck): its first bytes, read from
-     * [input], of a file [size] bytes long, 0 when that is not known.
+     * What a file says it is (PackageCheck), by the stream [open] gives of a
+     * file [size] bytes long, 0 when that is not known: a file that cannot
+     * be opened or read is [PackageCheck.Problem.UNREADABLE], not a file
+     * that is no package.
      */
-    fun check(input: InputStream, size: Long): PackageCheck.Header {
-        val head = ByteArray(PackageCheck.HEADER)
-        var have = 0
-        while (have < head.size) {
-            val read = input.read(head, have, head.size - have)
-            if (read <= 0) break
-            have += read
-        }
-        return PackageCheck.header(head.copyOf(have), size, TITLE_ID, takesUpdate)
-    }
+    private fun check(open: () -> InputStream?, size: Long): PackageCheck.Header = PackageCheck.header(open, size, TITLE_ID, takesUpdate)
 
-    private fun check(file: File): PackageCheck.Header = try {
-        file.inputStream().use { check(it, file.length()) }
-    } catch (_: IOException) {
-        PackageCheck.Header(PackageCheck.Problem.NOT_A_PACKAGE)
-    }
+    private fun check(file: File): PackageCheck.Header = check({ file.inputStream() }, file.length())
 
     /** A package of this game's downloadable content or its title update, whole by its own account: null for anything else. */
     private fun header(file: File): Header? = check(file).let { if (it.problem == null) Header(it.name, it.update) else null }
@@ -100,6 +91,7 @@ object Dlc {
         val name = found.name.ifEmpty { file }
         return when (found.problem) {
             PackageCheck.Problem.DAMAGED -> context.getString(R.string.dlc_check_damaged, name)
+            PackageCheck.Problem.DAMAGED_BLOCK -> context.getString(R.string.dlc_check_block_source, name)
             PackageCheck.Problem.INCOMPLETE -> context.getString(R.string.dlc_check_incomplete, name)
             PackageCheck.Problem.OTHER_GAME -> context.getString(R.string.dlc_check_other_game, name, "%08X".format(found.titleId))
             PackageCheck.Problem.OTHER_KIND -> context.getString(R.string.dlc_check_other_kind, name)
@@ -107,12 +99,70 @@ object Dlc {
             PackageCheck.Problem.WRONG_UPDATE, PackageCheck.Problem.UNNEEDED_UPDATE ->
                 UpdateNeeds.message(Title.titleId, name, found.version)?.let { UpdateNeeds.text(context, it) }
                     ?: context.getString(R.string.dlc_check_other_kind, name)
+            // An update that is known to be an older one of the game's than the app is built for (UpdateNeeds.older).
+            PackageCheck.Problem.OLDER_UPDATE ->
+                UpdateNeeds.olderMessage(Title.titleId, name, found.blocks)?.let { UpdateNeeds.text(context, it) }
+                    ?: context.getString(R.string.dlc_check_other_kind, name)
+            PackageCheck.Problem.UNREADABLE -> context.getString(R.string.dlc_check_unreadable, name)
             PackageCheck.Problem.NOT_A_PACKAGE, null -> context.getString(R.string.dlc_check_not_a_package, name)
         }
     }
 
     private fun candidates(context: Context): List<File> =
         folder(context).listFiles().orEmpty().filter { it.isFile && it.name !in installDisc && !it.name.endsWith(".part") }
+
+    /** The app's own record of the files it refused, with the check and the values: a part of what Share sends (LogSummary.whole). */
+    const val LOG = "dlc.log"
+
+    /** How much of [LOG] a share carries; the file is cut back to it when it is twice as long. */
+    const val LOG_MOST = 8_000
+
+    /** How many files that are none of this game's packages one Add DLC writes a line of: a console's whole folder has hundreds. */
+    private const val OTHERS_MOST = 10
+
+    /** Lines [logOnce] has seen this run: the screens ask what is wrong again every second or two. */
+    private val logged = HashSet<String>()
+
+    /** Empties the record (Settings > Clear logs); what is still wrong in the folder is written down again when it is next looked at. */
+    fun clearLog(context: Context) {
+        synchronized(logged) {
+            logged.clear()
+            File(context.filesDir, LOG).delete()
+        }
+    }
+
+    private fun log(context: Context, line: String) = synchronized(logged) {
+        try {
+            val file = File(context.filesDir, LOG)
+            if (file.length() > 2 * LOG_MOST) file.writeText(file.readTextTail(LOG_MOST).substringAfter('\n'))
+            file.appendText("${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())} dlc: $line\n")
+        } catch (_: IOException) {
+            // The record is for a bug report; a store that cannot take a line is told where it stops a copy.
+        }
+    }
+
+    /**
+     * [log], for what a file in the folder is found to be at every start of
+     * the app and of the game: not again while the record still has the line,
+     * or a few starts would push what Add DLC wrote out of a share.
+     */
+    private fun logOnce(context: Context, line: String) = synchronized(logged) {
+        if (logged.add(line) && " dlc: $line\n" !in File(context.filesDir, LOG).readTextTail(3 * LOG_MOST)) log(context, line)
+    }
+
+    /** The names a console gives its packages: a hash with its end, or a title update's. */
+    private val consoleName = Regex("(?:[0-9a-f]{40,42}|tu[0-9a-f]{8}_[0-9a-f]{8})", RegexOption.IGNORE_CASE)
+
+    /**
+     * A file as [LOG] names it: by the name its header has ([shown]) and by
+     * its own when that is a console's. Any other name is the player's, and
+     * the record is one that is shared.
+     */
+    private fun logName(file: String, shown: String): String {
+        val own = if (consoleName.matches(file)) file else "a file not named as a console names it"
+        val title = shown.filterNot { it.isISOControl() }.take(60)
+        return if (title.isEmpty()) own else "\"$title\" ($own)"
+    }
 
     private val unreadableCache = HashMap<String, StfsPackage.Unreadable?>()
 
@@ -125,6 +175,48 @@ object Dlc {
         val key = "${file.path}:${file.length()}:${file.lastModified()}"
         if (unreadableCache.containsKey(key)) unreadableCache[key] else StfsPackage.unreadable(file).also { unreadableCache[key] = it }
     }
+
+    private val integrityCache = HashMap<String, Boolean>()
+
+    private fun integrityKey(file: File) = "${file.path}:${file.length()}:${file.lastModified()}"
+
+    /**
+     * What reading [file] to its end against its own hashes found
+     * ([verify]): true when every block is what its hash says, false when one
+     * is not, null while it has not been read as it is now (the path, the
+     * length and the time are the key, so a file replaced is read again).
+     */
+    fun checked(file: File): Boolean? = synchronized(integrityCache) { integrityCache[integrityKey(file)] }
+
+    /**
+     * Reads the package [file] to its end against the hashes it keeps of its
+     * blocks, which the header's check does not: a file of the right length
+     * with a good header and a block that broke (a copy that was cut and
+     * resumed, a card that failed) passed it. Two gigabytes for a map pack, so
+     * off the main thread; the verdict is kept for the file as it is, and said
+     * in the record a share carries ([LOG]). Null when it cannot be read, is not
+     * a whole package by its header, or [cancelled] says to stop. [progress]
+     * is told the bytes read so far.
+     */
+    fun verify(context: Context, file: File, cancelled: () -> Boolean = { false }, progress: (Long) -> Unit = {}): Boolean? {
+        checked(file)?.let { return it }
+        val found = check(file)
+        if (found.problem != null) return null
+        val key = integrityKey(file)
+        val started = System.nanoTime()
+        val name = logName(file.name, found.name)
+        val blocks = PackageCheck.readBlocks(
+            { file.inputStream() }, found.blocks, cancelled,
+            failed = { logOnce(context, "in the dlc folder, $name: check failed: reading the file ($it)") }, progress = progress,
+        ) ?: return null
+        synchronized(integrityCache) { integrityCache[key] = blocks.whole }
+        val what = if (blocks.whole) "every block is what its hash says" else blocks.detail
+        log(context, "in the dlc folder, $name, ${file.length()} bytes: $what, read in ${(System.nanoTime() - started) / 1_000_000} ms")
+        return blocks.whole
+    }
+
+    /** The packages in the dlc folder that have not been read against their hashes as they are now. */
+    fun unchecked(context: Context): List<File> = installed(context).map { it.file }.filter { checked(it) == null }
 
     /** Why a package that [Add DLC] lists cannot be used, in English as the log is. */
     private fun reason(found: StfsPackage.Unreadable): String =
@@ -149,6 +241,9 @@ object Dlc {
      * a file put there by hand or by a copy that broke, which the game
      * would call a corrupt content pack, and the older of two copies of one
      * pack (the runtime takes the newer: runtime/kernel/content_route.h).
+     * Also a pack that [verify] found a block of that is not what its hash
+     * says: the game is still given that one (its header is whole), and it
+     * is said so that the player adds it again and Add DLC replaces it.
      */
     fun refused(context: Context): List<String> {
         val said = ArrayList<String>()
@@ -156,12 +251,18 @@ object Dlc {
         for (file in candidates(context).sortedBy { it.name }) {
             val found = check(file)
             if (found.problem != null) {
+                logRefused(context, file, found)
                 said.add(sentence(context, file.name, found))
                 continue
             }
             val passedOver = unreadable(file)
             if (passedOver != null) {
+                logOnce(context, "in the dlc folder, ${logName(file.name, found.name)}: ${reason(passedOver)}")
                 said.add(unusable(context, found.name.ifEmpty { file.name }, passedOver))
+                continue
+            }
+            if (checked(file) == false) {
+                said.add(context.getString(R.string.dlc_check_block, found.name.ifEmpty { file.name }))
                 continue
             }
             if (found.update) continue
@@ -173,14 +274,20 @@ object Dlc {
         return said
     }
 
+    private fun logRefused(context: Context, file: File, found: PackageCheck.Header) =
+        logOnce(context, "in the dlc folder, refused ${logName(file.name, found.name)}: ${found.detail}")
+
     /**
-     * What is said of the title updates in the dlc folder that are another
-     * number than the one this game needs (UpdateNeeds): the number each is
-     * and the one needed, by the package's own header. Empty when there are none.
+     * What is said of the title updates in the dlc folder that are not the
+     * one this game needs (UpdateNeeds): the number each is and the one
+     * needed, by the package's own header, or that it is an older update the
+     * app has a record of, with its length and the one the app needs. Empty
+     * when there are none.
      */
     fun wrongUpdates(context: Context): List<String> =
         candidates(context).sortedBy { it.name }.mapNotNull { file ->
-            check(file).takeIf { it.problem == PackageCheck.Problem.WRONG_UPDATE }?.let { sentence(context, file.name, it) }
+            check(file).takeIf { it.problem == PackageCheck.Problem.WRONG_UPDATE || it.problem == PackageCheck.Problem.OLDER_UPDATE }
+                ?.let { sentence(context, file.name, it) }
         }
 
     /** The player's packages in the dlc folder, the title update first. */
@@ -219,17 +326,21 @@ object Dlc {
     /** What is in the dlc folder, for the log a player shares: in English, as the log is. */
     fun describe(context: Context): String {
         val packages = installed(context)
-        if (packages.isEmpty()) return "none"
+        // The files there that are not among them: a list of the others alone reads as if these had never been added.
+        val refused = candidates(context).mapNotNull { file -> check(file).takeIf { it.problem != null }?.let { file to it } }
+        refused.forEach { (file, found) -> logRefused(context, file, found) }
+        val not = if (refused.isEmpty()) "" else "; refused: ${refused.size} (why is in $LOG)"
+        if (packages.isEmpty()) return "none$not"
         val count = "${packages.count { !it.header.update }} packages"
         // The packages the runtime passes over, whatever the game: the log says which and why.
         val passed = packages.mapNotNull { item -> unreadable(item.file)?.let { "${item.header.name.ifEmpty { item.file.name }} (${reason(it)})" } }
             .let { if (it.isEmpty()) "" else "; unusable: " + it.joinToString(", ") }
         // Only Advanced Warfare's packs are for an updated game.
-        if (!takesUpdate) return count + passed
+        if (!takesUpdate) return count + passed + not
         val missing = missingCompatibilityPacks(packages)
         return "$count and " +
             (if (packages.any { it.header.update }) "the title update" else "no title update") +
-            (if (missing.isEmpty()) "" else "; not here: " + missing.joinToString(", ") { "Compatibility Pack $it" }) + passed
+            (if (missing.isEmpty()) "" else "; not here: " + missing.joinToString(", ") { "Compatibility Pack $it" }) + passed + not
     }
 
     /** One document the player chose: where it is, its name and its size. */
@@ -271,8 +382,16 @@ object Dlc {
         return Source(uri, name, size)
     }
 
-    /** What [add] did with the files it was given: [refused] has a sentence for each package that was not kept. */
-    class Added(val copied: List<String>, val already: Int, val notPackages: Int, val refused: List<String>)
+    /**
+     * What [add] did with the files it was given: [refused] has a sentence for
+     * each package that was not kept, and [repaired] names those of [copied]
+     * that took the place of a copy already there that was damaged (a block
+     * of it was not what its hash says, or it could not be read).
+     */
+    class Added(
+        val copied: List<String>, val already: Int, val notPackages: Int, val refused: List<String>,
+        val repaired: List<String> = emptyList(),
+    )
 
     /**
      * Copies those of [sources] that are this game's packages into the dlc
@@ -281,9 +400,13 @@ object Dlc {
      * checked first by its header and then, as it is copied, block by block
      * against its own hashes (PackageCheck): one that is damaged or stops
      * short is not kept, and [Added.refused] says so. One of the same name
-     * and size is left as it is. [progress] is told the bytes copied of the
+     * and size that is a whole package, by its header and by every block of
+     * it against its own hashes (verify: it is read to its end, once for a
+     * file as it is), is left as it is, any other is replaced by the copy.
+     * [progress] is told the bytes copied of the
      * bytes there are; [cancelled] ends it between blocks. Throws an
-     * [IOException] that says what went wrong.
+     * [IOException] that says what went wrong. What was refused is in [LOG]
+     * with the check and its values, and what came of the whole in one line.
      */
     fun add(context: Context, sources: List<Source>, progress: (Long, Long) -> Unit, cancelled: () -> Boolean): Added {
         val folder = folder(context)
@@ -291,23 +414,35 @@ object Dlc {
         val refused = ArrayList<String>()
         val packages = ArrayList<Pair<Source, PackageCheck.Header>>()
         var notPackages = 0
+        var others = 0
         for (source in sources) {
-            val found = try {
-                context.contentResolver.openInputStream(source.uri)?.use { check(it, source.size) }
-            } catch (_: Exception) {
-                null
-            } ?: PackageCheck.Header(PackageCheck.Problem.NOT_A_PACKAGE)
+            val found = check({ context.contentResolver.openInputStream(source.uri) }, source.size)
             when (found.problem) {
                 null -> packages.add(source to found)
                 // A folder off a console holds much that is no package: saves, pictures, a profile.
                 PackageCheck.Problem.NOT_A_PACKAGE -> notPackages++
                 else -> refused.add(sentence(context, source.name, found))
             }
+            val another = when (found.problem) {
+                null -> continue
+                PackageCheck.Problem.NOT_A_PACKAGE, PackageCheck.Problem.OTHER_GAME, PackageCheck.Problem.OTHER_KIND -> true
+                else -> false
+            }
+            if (!another || others++ < OTHERS_MOST) log(context, "add: refused ${logName(source.name, found.name)}: ${found.detail}")
         }
-        val wanted = packages.filter { (source, _) -> File(folder, safeName(source.name)).let { there -> !there.isFile || there.length() != source.size } }
-        val total = wanted.sumOf { it.first.size }
-        if (total > folder.usableSpace) {
-            throw IOException(context.getString(R.string.dlc_no_room, total / 1e9, folder.usableSpace / 1e9))
+        // One already there is left as it is only when it is a whole package: by its header, and by every block of it against its own hashes (the file is read to its end, once for a file as it is). A file of the right length that is none, or cannot be read, or has a block that broke, is copied again over it.
+        val damaged = HashSet<String>()
+        val wanted = packages.filter { (source, found) ->
+            val there = File(folder, safeName(source.name))
+            !PackageCheck.kept(
+                source.size, if (there.isFile) there.length() else -1L,
+                whole = { (verify(context, there, cancelled) == true).also { whole -> if (!whole) damaged.add(found.name.ifEmpty { source.name }) } },
+            ) { check(there) }
+        }
+        val total = needed(wanted.map { (source, found) -> source.size to found.bytes })
+        val room = room(folder.usableSpace, wanted.map { File(folder, safeName(it.first.name)) })
+        if (total > room) {
+            throw IOException(context.getString(R.string.dlc_no_room, total / 1e9, room / 1e9))
         }
         var done = 0L
         val copied = ArrayList<String>()
@@ -315,10 +450,10 @@ object Dlc {
         for ((source, found) in wanted) {
             val target = File(folder, safeName(source.name))
             val partial = File(target.path + ".part")
+            var length = 0L
             try {
                 val input = context.contentResolver.openInputStream(source.uri) ?: throw IOException("${source.name} could not be opened")
                 val blocks = PackageCheck.Blocks(found.blocks)
-                var length = 0L
                 input.use {
                     partial.outputStream().use { output ->
                         while (true) {
@@ -334,19 +469,45 @@ object Dlc {
                     }
                 }
                 if (!blocks.whole) {
-                    val problem = if (length < found.bytes) PackageCheck.Problem.INCOMPLETE else PackageCheck.Problem.DAMAGED
+                    val problem = if (length < found.bytes) PackageCheck.Problem.INCOMPLETE else PackageCheck.Problem.DAMAGED_BLOCK
                     refused.add(sentence(context, source.name, PackageCheck.Header(problem, found.name)))
+                    log(context, "add: refused ${logName(source.name, found.name)}, $length bytes copied: ${blocks.detail}")
                     continue
                 }
                 if (!partial.renameTo(target)) throw IOException("${source.name} could not be kept")
                 copied.add(found.name.ifEmpty { source.name })
+            } catch (error: Exception) {
+                if (!cancelled()) {
+                    log(context, "add: the copy of ${logName(source.name, found.name)} stopped: ${PackageCheck.failure(error)} after $length of ${found.bytes} bytes")
+                }
+                throw error
             } finally {
                 partial.delete()
             }
         }
+        val already = packages.size - wanted.size
+        log(context, "add: ${sources.size} files chosen: ${copied.size} kept, $already already there, ${refused.size} refused, $notPackages no packages")
         TitleUpdate.refresh(context)
-        return Added(copied, packages.size - wanted.size, notPackages, refused)
+        return Added(copied, already, notPackages, refused, copied.filter { it in damaged })
     }
+
+    /**
+     * The space the copies to [targets] have, with [free] bytes free in the
+     * dlc folder: each copy is written over its own ".part" file, which a
+     * copy the system ended mid-way leaves there, so that space is theirs
+     * too, once for each name. A file already under a target's name is not:
+     * it stays until its copy is whole.
+     */
+    fun room(free: Long, targets: List<File>): Long =
+        free + targets.distinct().sumOf { File(it.path + ".part").let { partial -> if (partial.isFile) partial.length() else 0L } }
+
+    /**
+     * The bytes copies of packages need, from each one's size as its
+     * provider gave it and as its own header says: a provider that gives no
+     * size (0) would otherwise have its package counted as nothing, the
+     * check pass, and the drive fill part-way through the copies.
+     */
+    fun needed(sizes: List<Pair<Long, Long>>): Long = sizes.sumOf { (size, header) -> if (size > 0) size else header }
 
     /** A document's name as a file's: the console's names are letters and digits, and nothing else is let through as a path. */
     private fun safeName(name: String): String = name.substringAfterLast('/').substringAfterLast('\\').ifEmpty { "package" }

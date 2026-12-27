@@ -17,10 +17,14 @@
 #include "bindings.h"
 #include "texture_cache.h"
 #include "pipeline.h"
+#include "pipeline_key.h"
 #include "recorder.h"
+#include "record_block.h"
 #include "shader_build.h"
 #include "shader_translator.h"
 #include "util.h"
+#include "stencil_copy.h"
+#include "resolve_place.h"
 #include "../registers.h"
 #include "../texture.h"
 #include "../../scene_share.h"
@@ -109,21 +113,8 @@ namespace vk::renderer::detail
         auto operator<=>(const TargetKey&) const = default;
     };
 
-    // Everything about a pipeline: the two shaders, the formats of the targets
-    // they draw into (dynamic rendering: there is no render pass object), and
-    // the fixed-function register bits they are drawn with.
-    struct PipelineKey
-    {
-        uint64_t vertexShader = 0, pixelShader = 0;
-        uint32_t colourFormat = 0, depthFormat = 0;
-        uint32_t topology = 0;
-        uint32_t blendControl = 0;
-        uint32_t colourMask = 0;
-        uint32_t samples = 1;   // the render pass's, so the rasteriser matches it
-        uint32_t depthControl = 0; // for legacy mode where depth/stencil is static
-        uint32_t modeCntl = 0;     // for legacy mode where cull/frontface is static
-        auto operator<=>(const PipelineKey&) const = default;
-    };
+    // PipelineKey, the pipeline's key, is pipeline_key.h's (with the stamp of
+    // its layout the lists of known pipelines carry).
 
     // A rendering instance's beginning, as the recorder makes it: the two
     // attachments' views, the area, and where there is no dynamic rendering
@@ -295,6 +286,17 @@ namespace vk::renderer::detail
         VkDeviceMemory volumeMemory = VK_NULL_HANDLE;
         VkImageView volumeView = VK_NULL_HANDLE;
         uint32_t volumeDepth = 0;
+        // A depth copy's stencil as a colour image, for a title that fetches
+        // the copy as 8_8_8_8 (stencil_copy.h, State::stencilFetched): made
+        // at a resolve after such a fetch, filled through `stencilBytes` (a
+        // transfer cannot go from a stencil aspect to a colour image), and
+        // read in the frame it was filled in, `stencilFrame`.
+        VkImage stencilImage = VK_NULL_HANDLE;
+        VkDeviceMemory stencilMemory = VK_NULL_HANDLE;
+        VkImageView stencilView = VK_NULL_HANDLE;
+        VkBuffer stencilBytes = VK_NULL_HANDLE;
+        VkDeviceMemory stencilBytesMemory = VK_NULL_HANDLE;
+        uint64_t stencilFrame = vk::stencilcopy::kNever;
     };
 
     // The size a fetch gave a resolve's copy it reads as a volume.
@@ -342,9 +344,12 @@ namespace vk::renderer::detail
         VkFormat depthFormat = VK_FORMAT_UNDEFINED;
         // Whether the console's multisampled surfaces are drawn multisampled
         // (MW2_NO_MSAA=1 turns it off), and the counts the device offers for
-        // colour, depth and stencil alike.
+        // colour, depth and stencil alike. drawableCounts is what a run with
+        // multisampling on could draw at (SampleCounts): sampleCounts, or
+        // one sample where the device has no depth resolve; 0 until known.
         bool msaa = false;
         VkSampleCountFlags sampleCounts = VK_SAMPLE_COUNT_1_BIT;
+        std::atomic<uint32_t> drawableCounts{0};
         // Whether a depth resolve may leave the stencil beside it unresolved
         // (independentResolveNone): it stays attached, kept, and costs nothing.
         bool stencilUnresolved = false;
@@ -586,11 +591,19 @@ namespace vk::renderer::detail
         // The title's own occlusion queries. A bracket can outlive a command
         // buffer, so its queries are reset when the title opens it.
         VkQueryPool guestQueries = VK_NULL_HANDLE;
+        // Where the device can reset them from the host (VK_EXT_host_query_reset,
+        // and not MW2_HOST_QUERY_RESET=0): a bracket is then reset as it opens, in
+        // whatever rendering instance is open, and costs the instance nothing.
+        PFN_vkResetQueryPool hostResetQueries = nullptr;
         uint32_t guestQueryFirst = 0;   // the bracket in progress's first query
         uint32_t guestQueryCount = 0;   // and how many of them it has used
         uint32_t guestQueryNext = 0;    // where the next bracket starts in the ring
         // Queries a finished submission left without a count (Read).
         uint64_t guestQueriesUnanswered = 0;
+        // Brackets the title began while another was still open: the one
+        // before was abandoned, and this one's window is reset in the
+        // recording (BeginOcclusionQuery).
+        uint64_t guestBracketsAbandoned = 0;
         // The scale of the pass each query in the ring counted in.
         uint8_t guestQueryScale[kGuestQueryRing]{};
         // And the share of the title's pixels that pass drew (the scene drawn
@@ -669,7 +682,10 @@ namespace vk::renderer::detail
         // output state (renderer_draw.cpp). An object drawn the frame
         // before whose shaders change is drawn with the ones it had until
         // its new pipeline is built, rather than skipped: skipped, it was
-        // gone from the screen for those frames.
+        // gone from the screen for those frames. Where the title drew it
+        // merged with other surfaces the frame before, under other indices,
+        // the draw that shares the most of them stands in (`state`,
+        // `indices`, `indexBytes`; stand_in::Merged).
         //
         // With the shaders go the pixel constants, booleans and loop counts
         // the object was drawn with: where they lie in the arena (from its
@@ -701,6 +717,12 @@ namespace vk::renderer::detail
             uint64_t slotBegin = 0;
             uint32_t pixelFloats = 0, booleans = 0, loops = 0;
             uint32_t textureMask = 0, fetches = 0;
+            // Its pixel program reads its pixel constants; and the three
+            // windows above were copied out of the arena into the frame's
+            // `kept` and are offsets into it (stand_in_constants.h).
+            bool pixelConstants = false, held = false;
+            uint64_t state = 0;                    // hash of the output state and the first vertex
+            uint32_t indices = 0, indexBytes = 0;  // where its indices are in the title's memory
         };
         struct DrawnFrame
         {
@@ -708,6 +730,10 @@ namespace vk::renderer::detail
             // The draws' fetch constants: `fetchWords` of them in use. The
             // vector only grows, so a draw writes its words and no others.
             std::vector<uint32_t> fetches;
+            // The constants of the draws whose slot was begun again since,
+            // kept for the stand-ins (stand_in_constants.h); cleared with the
+            // frame, its memory kept.
+            std::vector<uint8_t> kept;
             uint32_t fetchWords = 0;
             std::vector<uint32_t> index;   // empty until asked for
         };
@@ -773,6 +799,11 @@ namespace vk::renderer::detail
             // share, on a device that takes them as a uniform block
             // (bindings::kPixelConstants); UINT32_MAX before a draw has said.
             uint32_t pixelConstants = UINT32_MAX;
+            // And the record, where its texels are one too
+            // (bindings::kPixelRecord), with what that record holds: a draw
+            // whose pixel shader would read the same from it leaves it there
+            // (record_block::For).
+            record_block::Bound pixelRecord;
         };
         Bound bound;
 
@@ -805,6 +836,12 @@ namespace vk::renderer::detail
             uint32_t levels = scene_share::kUsualLevels, top = 0;
             uint32_t usualLevels = scene_share::kUsualLevels;
             bool on = false;
+            // The scene's surfaces have the frame's pitch (a small chip's
+            // 960x540 scene under its 960x540 frame): the scene's are then
+            // the ones the title draws at 2x, and nothing is drawn smaller
+            // before a pass over one has been seen (`seen`).
+            bool sharesFrame = false, seen = false;
+            bool Live() const { return on && (!sharesFrame || seen); }
             // MW2_SCENE_SHARE: no stepping, one step, or it and the whole
             // scene in turn every so many frames.
             bool stepping = true;
@@ -856,6 +893,12 @@ namespace vk::renderer::detail
         // The resolve destinations a draw has fetched as a tiled volume, with
         // the volume's size: the next resolve there fills one as well.
         std::unordered_map<uint32_t, VolumeShape> fetchedVolume;
+        // The depth resolve destinations a draw has fetched as 8_8_8_8, for
+        // the stencil the console's texture has in its blue, with the frame
+        // of the last such fetch (stencil_copy.h): a depth resolve there in
+        // the frames after copies the stencil out as well
+        // (Resolved::stencilImage).
+        std::unordered_map<uint32_t, uint64_t> stencilFetched;
         uint64_t resolveEpoch = 0;     // moves on at every resolve: resolvedTo may have changed
         // Moves on when a resolve goes to an address none has gone to
         // before (ResolveCopyFor): until it does, a fetch that found no
@@ -903,6 +946,11 @@ namespace vk::renderer::detail
         // of its own (bind_state.h, "Every hardware draw"), and the frames
         // that had one.
         uint64_t cutoutsOwed = 0, cutoutsOwedFrames = 0, cutoutsOwedFrame = UINT64_MAX;
+        // MW2_PIXEL_RECORD_BLOCK: draws that bound set 2 again for their
+        // record alone, those of them that would have joined the hardware
+        // draw before, and draws with another record than the block's whose
+        // pixel shader reads the same from it and so bound nothing.
+        uint64_t recordBlockBinds = 0, recordBlockCuts = 0, recordBlockShared = 0;
 
         // ---- counted for the report only; kept through Shutdown ----
         uint64_t resolves = 0, submits = 0;
@@ -935,6 +983,15 @@ namespace vk::renderer::detail
         // draws of such an object skipped all the same: no stand-in fit
         // (NoStandIn), or MW2_STAND_IN=0. Those are what blinks.
         uint64_t drawsAsBefore = 0, onScreenDrawsSkipped = 0;
+        // Of the draws made with their object's earlier shaders, those that
+        // read constants kept past their slot (the rule before drew them with
+        // the constants of another draw), the draws declined because their
+        // constants were lost (the kept store was full), the windows and
+        // bytes kept, and the draws whose windows did not fit; the frames
+        // that made more than one slot begin, and the begins before the
+        // last frame began.
+        uint64_t standInsKept = 0, standInsGone = 0, standInsKeptWindows = 0, standInsKeptBytes = 0,
+                 standInsKeptLost = 0, standInsKeptPasses = 0, framesWithManySlots = 0, slotBeginsAtFrame = 0;
         // The pipelines the consumer built itself, and how long it stood
         // still for them.
         uint64_t pipelinesAtDraw = 0, pipelineAtDrawMicroseconds = 0;
@@ -1022,6 +1079,28 @@ namespace vk::renderer::detail
             uint64_t draws = 0, asked = 0, used = 0, unforeseen = 0, helped = 0;
         };
         Ahead ahead;
+        // The pipelines the sun's shadows will draw with, built before they
+        // come on (PrepareShadows). The consumer's alone.
+        struct ShadowTwins
+        {
+            // The pipelines this run has drawn with, in the order it came to
+            // them, how many of them have been looked at, and how many pairs
+            // of programs were known then: a level that brings more of them
+            // has all looked at again.
+            std::unordered_set<PipelineKey, WordsHash> seen;
+            std::vector<Recorded> drawn;
+            size_t next = 0;
+            uint32_t pairs = 0;
+            // Those asked of the warm-up that no draw has asked for yet, as
+            // Ahead::unrecorded.
+            std::unordered_set<PipelineKey, WordsHash> unrecorded;
+            uint64_t asked = 0, used = 0;
+            // What the last summary line said, at which frame, and whether
+            // all asked for were built at the last frame they were near.
+            uint64_t saidAsked = 0, saidUsed = 0, saidAt = 0;
+            bool wasReady = true;
+        };
+        ShadowTwins shadowTwins;
         // Draws that found their slot's share of the arena full and were
         // made in the next slot's instead (vk::renderer::Draw).
         uint64_t arenaSpills = 0;
@@ -1056,6 +1135,8 @@ namespace vk::renderer::detail
         uint64_t passFrames = 0;
         std::vector<std::string> targetSummary;   // the report outlives the images
         uint64_t depthResolves = 0, resolveImagesMade = 0;
+        // The depth resolves that copied their stencil out as well (CopyStencilOut).
+        uint64_t stencilCopies = 0;
         // Where a frame's wall clock goes, in nanoseconds. MW2_TIME_RENDER=1.
         uint64_t drawNanoseconds = 0, submitNanoseconds = 0, fenceNanoseconds = 0,
                  resolveNanoseconds = 0, textureNanoseconds = 0;
@@ -1337,16 +1418,18 @@ namespace vk::renderer::detail
     void ResumeRendering();
     // What a copy out of a target reads, in TRANSFER_SRC; a multisampled
     // target is resolved into its single-sampled twin first. Outside any pass.
+    // `stencil`: the depth's copy takes the stencil with it.
     VkImage BeginReadingColour(Target& target, VkOffset2D at, uint32_t width, uint32_t height);
     void EndReadingColour(Target& target);
-    VkImage BeginReadingDepth(Target& target, VkOffset2D at, uint32_t width, uint32_t height);
+    VkImage BeginReadingDepth(Target& target, VkOffset2D at, uint32_t width, uint32_t height, bool stencil = false);
     void EndReadingDepth(Target& target);
     // A multisampled target's rectangle resolved straight into a destination
     // at the same place (renderer_targets.cpp).
     void ResolveColourInto(Target& target, VkOffset2D at, uint32_t width, uint32_t height, VkImage into);
     void ResolveDepthInto(Target& target, VkOffset2D at, uint32_t width, uint32_t height,
                           VkImage into, VkImageView intoView, VkImageLayout before, VkPipelineStageFlags usedBy,
-                          VkImageLayout after, VkAccessFlags readAs, VkPipelineStageFlags readBy);
+                          VkImageLayout after, VkAccessFlags readAs, VkPipelineStageFlags readBy,
+                          bool stencil = false);
     void ClearAliasedDepth(uint32_t fromTile);
     // How many colour images a depth-only rectangle cleared, whole and in part; `anew`, those
     // of the whole ones the rule before this one left (State::coloursClearedAnew).
@@ -1367,6 +1450,9 @@ namespace vk::renderer::detail
     // device's frames beside it (adaptive.h).
     adaptive::Scene SceneNow();
     void SceneReport();
+    // What the renderer holds, in a line of the log (the shaders' SPIR-V and microcode, the texture cache's blocks, the
+    // arena): where a run's memory goes, for the logs of low-memory phones.
+    void ReportMemory();
     void ToDrawnScene(VkViewport& viewport, VkRect2D& scissor);
     inline bool DrawnSmaller(const Target& target)
     {
@@ -1538,6 +1624,8 @@ namespace vk::renderer::detail
     void StartPreparing();
     void StopPreparing();
     void ReportPreparing();
+    // How many shaders the workers have made that no draw has taken yet.
+    uint64_t PreparedHeld();
     // MW2_SHADER_STATS=1: what each vertex shader was drawn for, to read beside
     // the driver's statistics for it. Noted on the ring consumer by every draw
     // that reaches the recorder; reported at the end of the run.
@@ -1639,6 +1727,13 @@ namespace vk::renderer::detail
     void StartKnown();
     void StopKnown();
     void ReportKnown();
+    // Once a frame, on the consumer: while the sun's shadows are off and
+    // likely to come on (adaptive::ShadowsNear), the pipelines they will draw
+    // this run's surfaces with go to the warm-up, and the shadows are told
+    // whether they are there (adaptive::ShadowsReady). And nothing more
+    // asked of the warm-up before its threads stop.
+    void PrepareShadows();
+    void StopShadowTwins();
     // Called by renderer_frame after each vkQueueSubmit so the warmup worker
     // can throttle pipeline compilation during active rendering.
     void NoteRenderSubmit();
@@ -1677,6 +1772,7 @@ namespace vk::renderer::detail
     FrameReadBacks PlanReadBacks();
     ResolveRing* ResolvedAt(const gpu::TextureFetch& fetch);
     void DestroyResolveVolume(Resolved& resolved);
+    void DestroyResolveStencil(Resolved& resolved);
     bool DumpingResolves();
     void DumpResolve(const Resolved& into, uint32_t destination, const TargetKey& from);
     // Copies the finished frame out, inside its own command buffer.
