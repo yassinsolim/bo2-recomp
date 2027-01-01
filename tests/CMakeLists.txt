@@ -23,6 +23,10 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     enable_testing()
 endif()
 
+# What the root defines for every target is the title it builds. Each check here names its own,
+# so none of that is for them: with it, Modern Warfare 2's checks ran as the configured title.
+set_directory_properties(PROPERTIES COMPILE_DEFINITIONS "")
+
 set(MW2_RUNTIME "${CMAKE_CURRENT_SOURCE_DIR}/../runtime")
 
 # bc_decoder.cpp includes <vulkan/vulkan.h> for the format constants it answers
@@ -50,6 +54,103 @@ target_include_directories(durable-test PRIVATE "${MW2_RUNTIME}")
 find_package(Threads REQUIRED)
 target_link_libraries(durable-test PRIVATE Threads::Threads)
 add_test(NAME durable COMMAND durable-test)
+
+# ---- each game's window has the game's own name ------------------------------
+# Every game's window was called Modern Warfare 2. The name comes from the
+# defines the root CMakeLists.txt gives a game (runtime/game_name.h), and a game
+# has those of the ones it is built as too: one executable a game, with its set.
+# The test is made and registered here, not in a function: the workflow's count
+# of add_test lines is of lines (as xma_raise_title's and the rest are), and a
+# function's one line would register one check for every game named here.
+function(mw2_game_name_test id expected)
+    add_executable(game-name-${id}-test "${CMAKE_CURRENT_SOURCE_DIR}/game_name_test.cpp")
+    target_include_directories(game-name-${id}-test PRIVATE "${MW2_RUNTIME}")
+    target_compile_definitions(game-name-${id}-test PRIVATE "EXPECTED_NAME=\"${expected}\"" ${ARGN})
+endfunction()
+mw2_game_name_test(mw2 "Modern Warfare 2")
+mw2_game_name_test(mw3 "Modern Warfare 3" MW3_TITLE)
+mw2_game_name_test(cod4 "Call of Duty 4: Modern Warfare" MW3_TITLE COD4_TITLE)
+mw2_game_name_test(aw "Call of Duty: Advanced Warfare" MW3_TITLE AW_TITLE)
+mw2_game_name_test(bo3 "Call of Duty: Black Ops III" MW3_TITLE BO3_TITLE)
+mw2_game_name_test(ghosts "Call of Duty: Ghosts" MW3_TITLE AW_TITLE GHOSTS_TITLE)
+mw2_game_name_test(waw "Call of Duty: World at War" MW3_TITLE WAW_TITLE)
+mw2_game_name_test(bo1 "Call of Duty: Black Ops" MW3_TITLE BO1_TITLE)
+mw2_game_name_test(bo2 "Call of Duty: Black Ops II" MW3_TITLE BO1_TITLE BO2_TITLE)
+# Registered here, not in the function: the workflow's count of add_test lines
+# is of lines.
+
+# ---- the log's name of each executable of each title --------------------------
+# MW2_TITLE_NAME (runtime/title.h) for each of the table's blocks, as the
+# definitions the top CMakeLists.txt gives that title: a block that gains
+# another's name by an edit to the table does not build. Compiled as each
+# title and version (NAME_AS_*), with what that build is to say (NAME_EXPECTED);
+# the versions of Modern Warfare 2 are told by MW2_VERSION_TU0, as the root
+# CMakeLists has it. Registered line by line, as the game names' are.
+function(title_name name expected)
+    add_executable(title-name-${name}-test "${CMAKE_CURRENT_SOURCE_DIR}/title_name_titles.cpp")
+    target_include_directories(title-name-${name}-test PRIVATE "${MW2_RUNTIME}")
+    target_compile_definitions(title-name-${name}-test PRIVATE "NAME_EXPECTED=\"${expected}\"" ${ARGN})
+endfunction()
+title_name(bo2mp-tu18 "BO2 multiplayer (title update 18)" NAME_AS_BO2=1 NAME_AS_MP=1 NAME_AS_TU18=1)
+title_name(bo2-tu18 "BO2 campaign (title update 18)" NAME_AS_BO2=1 NAME_AS_TU18=1)
+title_name(bo2mp "BO2 multiplayer" NAME_AS_BO2=1 NAME_AS_MP=1)
+title_name(bo2 "BO2 campaign" NAME_AS_BO2=1)
+title_name(ghostsmp "Ghosts multiplayer" NAME_AS_GHOSTS=1 NAME_AS_MP=1)
+title_name(ghosts "Ghosts campaign" NAME_AS_GHOSTS=1)
+title_name(awmp17 "AW multiplayer (title update 17)" NAME_AS_AW=1 NAME_AS_MP=1 NAME_AS_TU17=1)
+title_name(bo3zm "BO3 zombies" NAME_AS_BO3=1 NAME_AS_ZM=1)
+title_name(bo3mp "BO3 multiplayer" NAME_AS_BO3=1)
+title_name(awmp "AW multiplayer" NAME_AS_AW=1 NAME_AS_MP=1)
+title_name(aw "AW campaign" NAME_AS_AW=1)
+title_name(wawmptu7 "WaW multiplayer TU7" NAME_AS_WAW=1 NAME_AS_MP=1 NAME_AS_TU7=1)
+title_name(wawtu7 "WaW campaign TU7" NAME_AS_WAW=1 NAME_AS_TU7=1)
+title_name(wawmp "WaW multiplayer" NAME_AS_WAW=1 NAME_AS_MP=1)
+title_name(waw "WaW campaign" NAME_AS_WAW=1)
+title_name(bo1mp "BO1 multiplayer" NAME_AS_BO1=1 NAME_AS_MP=1)
+title_name(bo1 "BO1 campaign" NAME_AS_BO1=1)
+title_name(cod4mptu4 "CoD4 multiplayer TU4" NAME_AS_COD4=1 NAME_AS_MP=1 NAME_AS_TU4=1)
+title_name(cod4mp "CoD4 multiplayer" NAME_AS_COD4=1 NAME_AS_MP=1)
+title_name(cod4 "CoD4 campaign" NAME_AS_COD4=1)
+title_name(mw3mp "MW3 multiplayer" NAME_AS_MW3=1 NAME_AS_MP=1)
+title_name(mw3 "MW3 campaign" NAME_AS_MW3=1)
+title_name(mw2mp-tu0 "MW2 multiplayer, disc version" NAME_AS_MP=1 NAME_AS_TU0=1)
+title_name(mw2-tu0 "MW2 campaign, disc version" NAME_AS_TU0=1)
+# Registered here, not in the function: the workflow's count of add_test lines
+# is of lines.
+add_test(NAME title-name-bo2mp-tu18 COMMAND title-name-bo2mp-tu18-test)
+add_test(NAME title-name-bo2-tu18 COMMAND title-name-bo2-tu18-test)
+add_test(NAME title-name-bo2mp COMMAND title-name-bo2mp-test)
+add_test(NAME title-name-bo2 COMMAND title-name-bo2-test)
+add_test(NAME title-name-ghostsmp COMMAND title-name-ghostsmp-test)
+add_test(NAME title-name-ghosts COMMAND title-name-ghosts-test)
+add_test(NAME title-name-awmp17 COMMAND title-name-awmp17-test)
+add_test(NAME title-name-bo3zm COMMAND title-name-bo3zm-test)
+add_test(NAME title-name-bo3mp COMMAND title-name-bo3mp-test)
+add_test(NAME title-name-awmp COMMAND title-name-awmp-test)
+add_test(NAME title-name-aw COMMAND title-name-aw-test)
+add_test(NAME title-name-wawmptu7 COMMAND title-name-wawmptu7-test)
+add_test(NAME title-name-wawtu7 COMMAND title-name-wawtu7-test)
+add_test(NAME title-name-wawmp COMMAND title-name-wawmp-test)
+add_test(NAME title-name-waw COMMAND title-name-waw-test)
+add_test(NAME title-name-bo1mp COMMAND title-name-bo1mp-test)
+add_test(NAME title-name-bo1 COMMAND title-name-bo1-test)
+add_test(NAME title-name-cod4mptu4 COMMAND title-name-cod4mptu4-test)
+add_test(NAME title-name-cod4mp COMMAND title-name-cod4mp-test)
+add_test(NAME title-name-cod4 COMMAND title-name-cod4-test)
+add_test(NAME title-name-mw3mp COMMAND title-name-mw3mp-test)
+add_test(NAME title-name-mw3 COMMAND title-name-mw3-test)
+add_test(NAME title-name-mw2mp-tu0 COMMAND title-name-mw2mp-tu0-test)
+add_test(NAME title-name-mw2-tu0 COMMAND title-name-mw2-tu0-test)
+
+add_test(NAME game-name-mw2 COMMAND game-name-mw2-test)
+add_test(NAME game-name-mw3 COMMAND game-name-mw3-test)
+add_test(NAME game-name-cod4 COMMAND game-name-cod4-test)
+add_test(NAME game-name-aw COMMAND game-name-aw-test)
+add_test(NAME game-name-bo3 COMMAND game-name-bo3-test)
+add_test(NAME game-name-ghosts COMMAND game-name-ghosts-test)
+add_test(NAME game-name-waw COMMAND game-name-waw-test)
+add_test(NAME game-name-bo1 COMMAND game-name-bo1-test)
+add_test(NAME game-name-bo2 COMMAND game-name-bo2-test)
 
 # ---- a checkpoint's file waits for its save to be whole --------------------
 # World at War's saves are made in two halves, the client's a frame or more
@@ -770,14 +871,14 @@ add_test(NAME scene-rows-bo2 COMMAND scene-rows-bo2-test)
 add_test(NAME scene-rows-bo3 COMMAND scene-rows-bo3-test)
 
 # Where a film and the bars beside it go on a frame wider than the film
-# (runtime/render_size.h): Modern Warfare 2's Ultrawide picture.
+# (runtime/render_size.h): Modern Warfare 2's and 3's Ultrawide picture.
 add_executable(film-place-test
     "${CMAKE_CURRENT_SOURCE_DIR}/film_place_test.cpp")
 target_include_directories(film-place-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME film-place COMMAND film-place-test)
 
 # The hooks that place them (runtime/render_size.cpp), in each of Modern
-# Warfare 2's executables that has the film's (its block of runtime/title.h),
+# Warfare 2's and 3's executables that has the film's (its block of runtime/title.h),
 # against a stand-in for the title's function that draws a film: on an
 # Ultrawide frame the two bars and the film arrive at the sides and between
 # them, what is drawn after a film is the title's own, and on the console's
@@ -796,11 +897,15 @@ endfunction()
 film_hook_title(mw2 MW2_VERSION_TU0=1)
 film_hook_title(mw2mp MW2_TITLE_MP=1 MW2_VERSION_TU0=1)
 film_hook_title(mw2-tu6)
+film_hook_title(mw3 MW3_TITLE=1)
+film_hook_title(mw3mp MW3_TITLE=1 MW3_TITLE_MP=1)
 # Registered here, not in the function: the workflow's count of add_test lines
 # is of lines.
 add_test(NAME film-hook-mw2 COMMAND film-hook-mw2-test)
 add_test(NAME film-hook-mw2mp COMMAND film-hook-mw2mp-test)
 add_test(NAME film-hook-mw2-tu6 COMMAND film-hook-mw2-tu6-test)
+add_test(NAME film-hook-mw3 COMMAND film-hook-mw3-test)
+add_test(NAME film-hook-mw3mp COMMAND film-hook-mw3mp-test)
 
 # When the shaders the workers made at load and no draw has taken are given
 # back (runtime/prepared_release.h): MW2_PREPARED_RELEASE_SECONDS.
@@ -808,6 +913,21 @@ add_executable(prepared-release-test
     "${CMAKE_CURRENT_SOURCE_DIR}/prepared_release_test.cpp")
 target_include_directories(prepared-release-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME prepared-release COMMAND prepared-release-test)
+
+# How much of a phone's memory the texture cache may hold, and when it gives
+# some back (runtime/memory_policy.h): the budget by the phone's memory, the
+# levels of onTrimMemory and of what the kernel has left, MW2_MEMORY_LOW_MB.
+add_executable(memory-policy-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/memory_policy_test.cpp")
+target_include_directories(memory-policy-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME memory-policy COMMAND memory-policy-test)
+
+# Which images go past the texture cache's budget, and how large the staging of
+# its uploads is (runtime/gpu/vulkan/texture_eviction.h, staging_size.h).
+add_executable(texture-eviction-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/texture_eviction_test.cpp")
+target_include_directories(texture-eviction-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME texture-eviction COMMAND texture-eviction-test)
 
 # Which devices reset the title's occlusion brackets' queries from the host and
 # which bracket does (runtime/occlusion_reset.h): MW2_HOST_QUERY_RESET, and
@@ -833,6 +953,13 @@ add_executable(frame-rate-test
     "${CMAKE_CURRENT_SOURCE_DIR}/frame_rate_test.cpp")
 target_include_directories(frame-rate-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME frame-rate COMMAND frame-rate-test)
+
+# When a menu is drawn slower (runtime/menu_rate.h): never in play, never in a
+# match with others under the app's menu, and evenly.
+add_executable(menu-rate-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/menu_rate_test.cpp")
+target_include_directories(menu-rate-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME menu-rate COMMAND menu-rate-test)
 
 # A press shorter than a frame is a press (runtime/tap_latch.h): a tap between two
 # reads of the pad is seen once, a held button as long as it is held and no longer,
@@ -1001,6 +1128,27 @@ if(NOT WIN32)
     add_test(NAME unwind-guard COMMAND unwind-guard-test)
 endif()
 
+# ---- another thread's stack, from a stall dump ------------------------------
+# The stall watch and the hang monitor ask each thread for its stack with a
+# signal (runtime/thread_sample.h). The thread may be inside the allocator, or
+# writing to a full stderr pipe, when it is asked: its answer may neither
+# allocate nor print, or the thread never comes back and the game stops (the
+# ANR of 27 Dec, BACKLOG). The test puts its own lock into malloc, so it needs
+# glibc's (__libc_malloc), and walks frame pointers, as the game is built with;
+# without shrink-wrapping, so the functions it stops in have made their frame
+# records by the time they are stopped (x86-64 has no link register to fall
+# back on, as the phone's arm64 has).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(thread-sample-test
+        "${CMAKE_CURRENT_SOURCE_DIR}/thread_sample_test.cpp")
+    target_include_directories(thread-sample-test PRIVATE "${MW2_RUNTIME}")
+    target_compile_options(thread-sample-test PRIVATE -fno-omit-frame-pointer -fno-shrink-wrap)
+    set_target_properties(thread-sample-test PROPERTIES ENABLE_EXPORTS ON)
+    find_package(Threads REQUIRED)
+    target_link_libraries(thread-sample-test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    add_test(NAME thread-sample COMMAND thread-sample-test)
+endif()
+
 # ---- exit() by someone else -------------------------------------------------
 # Once armed, exit() from anywhere runs the report and ends the process with
 # the armed status, without the destructors registered before the latest arm
@@ -1142,6 +1290,15 @@ add_executable(bot-slot-test
 target_include_directories(bot-slot-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME bot-slot COMMAND bot-slot-test)
 
+# ---- bots in a public lobby nobody joins -------------------------------------
+# When a lobby is filled, with how many bots, who makes room for whom and when
+# it stays as it was (runtime/bot_backfill.h). bot_backfill.cpp itself is built
+# beside bots.cpp below.
+add_executable(bot-backfill-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/bot_backfill_test.cpp")
+target_include_directories(bot-backfill-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME bot-backfill COMMAND bot-backfill-test)
+
 # ---- which default class a bot asks for -------------------------------------
 # MW2_BOT_CLASS=<1-5|random> and the console's `bots class` (runtime/bot_class.h,
 # bots.cpp, C0436): a player's answer is read, one that is not an answer keeps
@@ -1150,6 +1307,13 @@ add_executable(bot-class-test
     "${CMAKE_CURRENT_SOURCE_DIR}/bot_class_test.cpp")
 target_include_directories(bot-class-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME bot-class COMMAND bot-class-test)
+
+# ---- bot roles, flanking headings, combat spacing and learned waypoints ------
+# Pure tactical rules used by runtime/bots.cpp (runtime/bot_tactics.h, C0727).
+add_executable(bot-tactics-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/bot_tactics_test.cpp")
+target_include_directories(bot-tactics-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME bot-tactics COMMAND bot-tactics-test)
 
 # runtime/bots.cpp itself compiles for each title it serves (C0436: the pin was
 # first written without any build of the file). The recompiled code does not
@@ -1165,7 +1329,8 @@ add_test(NAME bot-class COMMAND bot-class-test)
 # counts the lines), and share a lock: they build in one directory.
 function(mw2_bots_compile_object name)
     add_library(bots-compile-${name} OBJECT EXCLUDE_FROM_ALL
-        "${MW2_RUNTIME}/bots.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/bots_compile_guard.cpp")
+        "${MW2_RUNTIME}/bots.cpp" "${MW2_RUNTIME}/bot_backfill.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/bots_compile_guard.cpp")
     target_include_directories(bots-compile-${name} PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/stubs/bots" "${MW2_RUNTIME}")
     target_compile_definitions(bots-compile-${name} PRIVATE MW2_SPLIT_GAME=1 ${ARGN})
@@ -1174,18 +1339,24 @@ endfunction()
 mw2_bots_compile_object(mw2mp MW2_TITLE_MP=1 MW2_VERSION_TU0=1)
 mw2_bots_compile_object(mw3mp MW3_TITLE=1 MW3_TITLE_MP=1)
 mw2_bots_compile_object(cod4mp MW3_TITLE=1 COD4_TITLE=1 COD4_TITLE_MP=1)
+mw2_bots_compile_object(cod4mptu4 MW3_TITLE=1 COD4_TITLE=1 COD4_TITLE_MP=1 COD4_TU4=1)
 add_test(NAME bots-compile-mw2mp
     COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target bots-compile-mw2mp)
 add_test(NAME bots-compile-mw3mp
     COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target bots-compile-mw3mp)
 add_test(NAME bots-compile-cod4mp
     COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target bots-compile-cod4mp)
-set_tests_properties(bots-compile-mw2mp bots-compile-mw3mp bots-compile-cod4mp
+add_test(NAME bots-compile-cod4mptu4
+    COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target bots-compile-cod4mptu4)
+set_tests_properties(bots-compile-mw2mp bots-compile-mw3mp bots-compile-cod4mp bots-compile-cod4mptu4
     PROPERTIES RESOURCE_LOCK bots_compile)
 mw2_bots_compile_object(wawmp MW3_TITLE=1 WAW_TITLE=1 WAW_TITLE_MP=1)
+mw2_bots_compile_object(wawmptu7 MW3_TITLE=1 WAW_TITLE=1 WAW_TITLE_MP=1 WAW_TU7=1)
 add_test(NAME bots-compile-wawmp
     COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target bots-compile-wawmp)
-set_tests_properties(bots-compile-wawmp PROPERTIES RESOURCE_LOCK bots_compile)
+add_test(NAME bots-compile-wawmptu7
+    COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target bots-compile-wawmptu7)
+set_tests_properties(bots-compile-wawmp bots-compile-wawmptu7 PROPERTIES RESOURCE_LOCK bots_compile)
 
 # ---- a game left in the background ------------------------------------------
 # The gate the frame loop and the mixer stop at while the app is not in front
